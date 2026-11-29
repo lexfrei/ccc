@@ -90,6 +90,10 @@ git show "origin/$PR_BASE:<entry file>" | grep -oE '\]\([^)]+\)'
 
 The first command finds only entry files. Read every document they route to whose stated scope or condition covers the changed paths, at the base branch too, and follow its routes the same way; the second command lists an entry file's markdown links, relative to its directory.
 
+## Designs
+
+For Step 2. Where the project keeps its designs, accepted and under discussion, is named by its contract: a proposal repository, a directory of design documents, a tracker. A PR against that place is itself a design. Search it for each name the change publishes, and read only what the search returns, at the parts that define the name. A design repository that is not checked out is cloned read-only into `$PR_TMP`, never into the user's tree. When the contract names no such place, say so in the draft and skip the search; that is not a clash.
+
 ## Owners
 
 For the card: the owners the project names for the changed paths, at the base branch.
