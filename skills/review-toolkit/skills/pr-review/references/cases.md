@@ -1,6 +1,6 @@
 # Cases
 
-Maintenance: at most five cases; a new incident replaces a case and never becomes a rule. Any addition to `SKILL.md` or to these cases names a deletion of at least the same size in the same commit.
+Maintenance: at most five cases; a new incident replaces a case. It becomes a rule in `SKILL.md` as well only when a case alone cannot make the reviewer take the step that would have caught it, and the commit says why. An addition to `SKILL.md` or to these cases names a deletion of at least the same size in the same commit, or states the growth and the reason for it.
 
 ## 1. Dependency knowledge in a core component
 
@@ -23,12 +23,12 @@ Maintenance: at most five cases; a new incident replaces a case and never become
 - **What it was.** From one PR, only one thing was visible: the change repaired the project's own previous step. The questionable decisions were two early ones, which none of the later diffs contained.
 - **How it ended.** The pattern surfaced only when the series was read together, as a series review.
 
-## 4. Simplification breaks too
+## 4. Two accepted designs on the same fields
 
-- **In the PR.** Three cleanups in one day: removing a rule that looked dead; switching logic to key on a new label; replacing a regexp with template execution.
-- **Why it looked right.** Each removed code or made it more uniform, and each looked like the proportionate change.
-- **What it was.** The removal left an empty list that its consumer rejects. The label logic forgot objects created before the label existed. The template execution would have run tenant-supplied values in the management cluster.
-- **How it ended.** All three were caught by tracing the sources to the wrong result or by running the change, not by asking what it was for.
+- **In the PR.** A platform-wide defaults mechanism, keyed by application type, that copies operator values into a new instance at creation. Its documented example put one operating system's image source and registry mirrors into every new worker pool.
+- **Why it looked right.** The mechanism was generic and well tested, its design was accepted, and the review checked the code against that design. The operating system was named only in an example, which the reviewer read as illustration.
+- **What it was.** Another accepted design, merged before the code, made worker pools multi-OS and moved OS settings to a class that a pool value overrides. Once copied, the platform's value could not be told from a tenant's choice: it overrode the class and was refused on a pool of another OS. Neither design mentioned the other.
+- **How it ended.** After merge and before any release, the owner judged it a contract tying the product to one OS, and reopened which layer owns OS settings.
 
 ## 5. The doubt that was wrong
 
