@@ -1,6 +1,6 @@
 ---
 name: branch-review
-description: Review current branch changes in isolation. Output starts with LGTM verdict — if no LGTM, the code is not ready to merge. The verdict is decided ONLY by defects the diff introduced, worsened, or interacts with (merge-base attribution, computed from git); pre-existing defects are reported in full in a separate "Found outside this diff" section and never block. LGTM is compatible with a non-empty recommendations list. IMPORTANT — always pass all flags you already know from context (target branch, project type, ticket, round-1 head, etc.). Do not rely on auto-detection when the answer is known. Pass --target to set which branch the changes are going INTO. Pass --ticket with a URL or ID to validate against requirements. On re-review rounds pass --round1-head with the SHA from round 1's printed review header to enable churn diagnostics.
+description: Review current branch changes in isolation. Output starts with LGTM verdict — if no LGTM, the code is not ready to merge. The verdict is decided ONLY by defects the diff introduced, worsened, or interacts with (merge-base attribution, computed from git); pre-existing defects are reported in full in a separate "Found outside this diff" section and never block. LGTM is compatible with a non-empty recommendations list. IMPORTANT — always pass all flags you already know from context (target branch, project type, ticket, round-1 head, etc.). Do not rely on auto-detection when the answer is known. Pass --target to set which branch the changes are going INTO. Pass --ticket with a URL or ID to validate against requirements. On re-review rounds pass --round1-head with the SHA from round 1's printed review header to enable churn diagnostics, and pass the earlier rounds' findings and origin ratio in the invocation.
 argument-hint: "[path] [--target branch] [--nitpick] [--type go|node|python|rust|kernel] [--exclude pattern,pattern] [--ticket URL|ID] [--round1-head sha]"
 context: fork
 agent: general-purpose
@@ -31,7 +31,7 @@ Parse $ARGUMENTS for:
 - `--type` project type (e.g. `go`, `node`, `python`, `rust`, `kernel`) — skips auto-detection. `kernel` means a patch series bound for a kernel mailing list: the unit of review is each commit over the base, and the "Kernel patch series" criteria below apply
 - `--exclude` additional exclude patterns, comma-separated (e.g. `docs/,*.gen.go`)
 - `--ticket` ticket reference — URL (GitHub issue, Jira, Linear, Notion, etc.) or ID (e.g. `#123`, `PROJ-456`). When provided, the review includes a **Ticket Compliance** section that validates whether the changes fulfil the ticket requirements
-- `--round1-head` the head SHA the FIRST review round of this gate ran on — copy it from that round's output header (the `Reviewed <branch> at <sha>` line). Used only to compute finding-origin labels (feature vs churn, see "Finding origin and the churn mark"); it never affects severity or the verdict, so it is an auditable record of a past run, not a scope declaration. Omit on the first round
+- `--round1-head` the head SHA the FIRST review round of this gate ran on — copy it from that round's output header (the `Reviewed <branch> at <sha>` line). Used only to compute finding-origin labels (feature vs churn, see "Finding origin and the churn mark"); it never affects severity or the verdict, so it is an auditable record of a past run, not a scope declaration. Omit on the first round; every later round passes this same SHA. The previous round's SHA instead measures origin against that round, not round 1: lines the gate added in earlier rounds count as feature, and the convergence rule sees only the last round's churn
 
 Examples:
 
@@ -150,6 +150,10 @@ Review the diff for:
 - Comments say WHY, never WHAT: a comment that narrates the next line, restates a signature, banners a section, or logs a change the code already shows is a verdict finding (NOT LGTM) — the reader pays for every sentence and gets nothing the code did not already give. A comment earns its place only with what the code cannot say: the reason for this way over the obvious one, a constraint or unit the types do not carry, an external anchor, a trap
 - Comments as fixes: if a change "addresses" a problem by adding a comment (TODO, FIXME, HACK, explanatory note, warning comment) instead of actually fixing the code — this is NOT a fix. Flag it explicitly: a comment documents a known problem but does not solve it. Nobody reads comments in the heat of the moment, and the problem will bite someone eventually. The actual code must be changed. This is always a blocking issue (NOT LGTM)
 - No regression from laziness: any behavior that worked before this change and stops working is a blocking issue (NOT LGTM). "Affects only a minority of users", "edge case", "rare config", "deprecated anyway" are NOT acceptable justifications — a path used by few is still a path that worked. Check all config variants, defaults, and flags, not just the common path. The only allowed break is an intentional breaking change the PR explicitly declares with a migration path; surface it in the review, never let it pass silently
+- Data loss is not downgraded on likelihood: a finding whose consequence is lost or corrupted user data, or writes refused until a restart, stays a verdict finding. An argument about likelihood ("the window is microseconds", "the next fetch overwrites it") moves it to Recommended only when the finding writes down a check against the code showing that the loss cannot happen or is repaired; a check showing only that it is rare keeps it in the verdict
+- When the diff adds persistent state or changes its format (a file, journal, marker, schema, a label read later): walk old version → new → old → new. What does the old version do with state it does not know, and what does the new version find after the old one ran?
+- When the diff adds a retry, a wait, or a degraded mode: what happens if the condition never clears — who notices, what is refused meanwhile, and does a probe or a restart still recover it?
+- A scenario you considered and dropped goes under a **Considered and dropped** subheading of Verdict findings with the reason, nitpick mode or not; one dropped only in your reasoning leaves the caller nothing to check
 - Documentation accuracy: if the diff changes behavior, existing documentation (README, DESIGN.md, docs/, inline doc comments, Helm values descriptions, CLAUDE.md, etc.) that still describes the old behavior is a verdict finding and blocks — as are examples the diff broke and references to entities the diff removed or renamed. Documentation that was already wrong at the merge base goes to "Found outside this diff" with severity, per attribution below
 
 <if --type kernel>
@@ -210,6 +214,8 @@ What the mark does:
 2. The review header states the ratio: `6 findings: 1 feature, 5 churn`.
 3. **Convergence rule**: churn in the majority for two consecutive rounds (the prior round's ratio comes from its review record, passed in the invocation context by the caller) means the review must OPEN with a process recommendation — "the loop is reviewing its own output; recommend freezing the guard surface or splitting it to its own branch" — before any NOT LGTM. The operator decides; the reviewer reports the regime.
 
+When a finding is a second instance of a class an earlier round of this gate already reported (the earlier findings come from their review records, passed in the invocation context like the prior ratio; this holds with or without `--round1-head`), the finding names the invariant both instances break and asks for that invariant to be fixed, not this instance.
+
 **The mark never touches verdict logic.** Severity and blocking are computed blind to origin; the label exists only in the header diagnostics. A bug in review-added code is a bug and blocks — "it came from review, so it's not a bug" is not derivable anywhere. A fix to feature code made during the gate is churn by mechanics, and that is correct semantics (second-generation work); that is why the trigger is majority-for-two-rounds, not mere presence.
 
 A majority-churn state has exactly three legal exits, none of which skips a bug:
@@ -259,7 +265,7 @@ Then two sections, same quality bar, same evidence discipline:
 
 ### Verdict findings
 
-Findings attributed to the diff (introduced / worsened / interacts with), written as free-form text like a human reviewer would write. Only these decide the verdict. Each carries its origin mark when churn diagnostics are on. Non-blocking suggestions go under a **Recommended** subheading here — they do not flip the verdict.
+Findings attributed to the diff (introduced / worsened / interacts with), written as free-form text like a human reviewer would write. Only these decide the verdict. Each carries its origin mark when churn diagnostics are on. Non-blocking suggestions go under a **Recommended** subheading here, and dropped scenarios under **Considered and dropped** — neither flips the verdict.
 
 ### Found outside this diff
 
