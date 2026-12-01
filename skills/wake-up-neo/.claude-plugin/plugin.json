@@ -1,0 +1,9 @@
+{
+  "name": "wake-up-neo",
+  "version": "1.0.0",
+  "description": "Restore the Claude Code sessions that were open when the machine crashed or lost power: finds sessions that never exited cleanly, groups them into work tracks, and reopens each track as a fullscreen iTerm2 window with one tab per session",
+  "author": {
+    "name": "Aleksei Sviridkin",
+    "email": "f@lex.la"
+  }
+}

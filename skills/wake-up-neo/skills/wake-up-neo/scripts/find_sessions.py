@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""List Claude Code sessions that were still open when the machine went down.
+
+Prints a JSON array, oldest activity first. A session qualifies when its
+transcript was last written before the current boot, the user typed into it,
+it does not end with the entries a normal exit appends, and no running
+process owns it now.
+"""
+
+import argparse
+import collections
+import json
+import os
+import re
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+# A normal exit appends these as the transcript's final entries; a killed
+# process never gets to write them.
+CLEAN_EXIT = {"last-prompt", "cost-state"}
+TAIL_BYTES = 1_000_000
+WORKTREE_MARK = "/.claude/worktrees/"
+
+
+def boot_time():
+    out = subprocess.run(["sysctl", "-n", "kern.boottime"], capture_output=True, text=True, check=True).stdout
+    return float(re.search(r"sec = (\d+)", out).group(1))
+
+
+def read_tail(path):
+    with open(path, "rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        handle.seek(max(0, size - TAIL_BYTES))
+        lines = handle.read().split(b"\n")
+    entries = []
+    for line in lines[1:] if size > TAIL_BYTES else lines:
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue
+    return entries
+
+
+def repo_root(cwd):
+    if WORKTREE_MARK in cwd:
+        return cwd.split(WORKTREE_MARK)[0]
+    git = subprocess.run(
+        ["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+        capture_output=True,
+        text=True,
+    )
+    common = git.stdout.strip()
+    if git.returncode == 0 and common.endswith("/.git"):
+        return common[: -len("/.git")]
+    return cwd
+
+
+def find_sessions(config, boot_time, days):
+    config = Path(config)
+    prompts = collections.defaultdict(list)
+    with open(config / "history.jsonl", errors="replace") as history:
+        for line in history:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("sessionId"):
+                prompts[entry["sessionId"]].append(entry.get("display", ""))
+
+    live = set()
+    for registry in (config / "sessions").glob("*.json"):
+        try:
+            live.add(json.loads(registry.read_text()).get("sessionId"))
+        except ValueError:
+            continue
+
+    found = []
+    for path in (config / "projects").glob("*/*.jsonl"):
+        sid = path.stem
+        mtime = path.stat().st_mtime
+        if not boot_time - days * 86400 <= mtime < boot_time:
+            continue
+        if sid in live or not prompts[sid]:
+            continue
+        entries = read_tail(path)
+        if not entries or entries[-1].get("type") in CLEAN_EXIT:
+            continue
+        cwd = next((e["cwd"] for e in reversed(entries) if e.get("cwd")), None)
+        if not cwd:
+            continue
+        root = repo_root(cwd)
+        found.append(
+            {
+                "session_id": sid,
+                "title": next((e["customTitle"] for e in reversed(entries) if e.get("customTitle")), None),
+                "root": root,
+                "cwd": cwd,
+                "last_activity": time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(mtime)),
+                "idle_hours_before_boot": round((boot_time - mtime) / 3600, 1),
+                "prompts": len(prompts[sid]),
+                "first_prompt": prompts[sid][0][:300],
+                "last_prompt": prompts[sid][-1][:300],
+                "command": f"cd {shlex.quote(root)} && claude --resume {sid}",
+                "_mtime": mtime,
+            }
+        )
+    found.sort(key=lambda s: s.pop("_mtime"))
+    return found
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--days", type=float, default=14, help="how far before the boot to look (default: 14)")
+    parser.add_argument(
+        "--config-dir",
+        default=os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")),
+        help="Claude Code config directory",
+    )
+    args = parser.parse_args()
+    print(json.dumps(find_sessions(args.config_dir, boot_time(), args.days), ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

@@ -196,6 +196,12 @@
       },
       "category": "productivity",
       "homepage": "https://github.com/lexfrei/ailine"
+    },
+    {
+      "name": "wake-up-neo",
+      "description": "Restore the Claude Code sessions that were open when the machine crashed or lost power: finds sessions that never exited cleanly, groups them into work tracks, and reopens each track as a fullscreen iTerm2 window with one tab per session",
+      "source": "./skills/wake-up-neo",
+      "category": "productivity"
     }
   ],
   "renames": {
