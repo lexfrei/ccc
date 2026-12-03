@@ -2,6 +2,16 @@
 
 Read in Step 4, after your own reading of the code.
 
+## Re-review attribution
+
+On re-review, recover the previous reviewed head from the latest actual review record, published or supplied by the caller, including a `NOT LGTM`; it is not the merge base, the LGTM-only `PRIOR_SHA` of preparation, or branch-review's `--round1-head`.
+
+Compare each newly found defect's mechanism at that head and the current head using exact file contents (`git show <sha>:<path>`) or `git diff <previous-head> <current-head>`, not GitHub compare's merge-base diff on rewritten history.
+
+In reports and replies to the author, distinguish introduced since that review, persisted from an earlier reported finding, and an earlier review miss; if the previous head or report is unavailable, state the uncertainty rather than assume the defect is new.
+
+This labels when the defect was present, not whether it blocks: apply Step 5's attribution rule separately.
+
 ## Codex
 
 ```bash
