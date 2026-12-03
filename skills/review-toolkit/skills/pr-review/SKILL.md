@@ -57,7 +57,7 @@ An answer that arrives after that `COMMENT` went out starts a new run with `--ow
 1. Your own reading of the diff against the sources at head: what the change breaks, on which input, in which variant or default.
 2. One pass by a second model in the same worktree, per [`references/code-pass.md`](references/code-pass.md).
 3. Every finding, yours or the second model's or a bot's, is traced through the sources, guards included, before it enters the draft. One that does not survive is listed as dismissed, with the reason.
-4. A test added or changed in the PR is code under review, not evidence: for each expected value, say where it comes from — a specification, another implementation run on the same input, or the author's hand.
+4. A test added or changed in the PR is code under review, not evidence: for each expected value, say where it comes from — a specification, another implementation run on the same input, or the author's hand; for a negative test, read and apply [Negative-test controls](../../references/negative-tests.md).
 
 ## Step 5: Verdict and publication
 
