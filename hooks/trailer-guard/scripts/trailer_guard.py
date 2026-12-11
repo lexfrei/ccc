@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
 """Guard for the trailers of this author's commits on the branch.
 
-Three defects, one mechanism. Rewriting a commit message replaces it whole, so
+Two defects, one mechanism. Rewriting a commit message replaces it whole, so
 any path that supplies fresh message text (`commit --amend -m`, a rebase
 reword driven by GIT_EDITOR, a prepared file copied over $1) drops the
 Signed-off-by trailer silently. The same paths are where a harness slips in a
-`Claude-Session:` line or an `Assisted-by:` that names a model instead of the
-neutral `Assisted-by: LLM`. Nothing in git objects to any of it and the
-failure surfaces in CI or in review hours later.
+`Claude-Session:` line. Nothing in git objects to any of it and the failure
+surfaces in CI or in review hours later.
 
 Two hook events, one script, told apart by `hook_event_name`:
 
@@ -42,8 +41,8 @@ the branch that owns them instead of getting a recipe that would rewrite that
 layer inside this one.
 
 The sign-off check only speaks up in repositories that already sign off (the
-upstream base carries trailers). The Claude-Session and Assisted-by checks
-apply everywhere: neither line is ever correct.
+upstream base carries trailers). The Claude-Session check applies everywhere:
+a session URL is never valid in a commit message.
 """
 
 import json
@@ -52,7 +51,6 @@ import subprocess
 import sys
 
 TRAILER = "Signed-off-by"
-ASSISTED_VALUE = "LLM"
 # Enough history to tell a sign-off repository from a repository that never
 # signs off, cheap enough to run after every command that writes history.
 BASE_SCAN = 20
@@ -62,7 +60,6 @@ BASE_SCAN = 20
 OVERRIDE_KEY = "trailerGuardBase"
 
 SESSION_RE = re.compile(r"claude-session", re.IGNORECASE)
-ASSISTED_RE = re.compile(r"^assisted-by:\s*(?P<value>.*?)\s*$", re.IGNORECASE | re.MULTILINE)
 # Publishing is decided on what the line runs, not on what it mentions. The
 # text zones come out first: a heredoc body, and any quoted argument holding
 # more than one word. A quoted single word is an argument, not prose, so it
@@ -334,23 +331,10 @@ def own_commits(root, lower, upper, me):
     return out
 
 
-def forbidden_lines(commits):
-    session, assisted = [], []
-    for header, body in commits:
-        if SESSION_RE.search(body):
-            session.append(header)
-        for match in ASSISTED_RE.finditer(body):
-            if match.group("value") != ASSISTED_VALUE:
-                assisted.append(header)
-                break
-    return session, assisted
-
-
 def repair_recipe(base, me):
     fix = (
         "git log -1 --format=%B | "
-        'sed -e "/^Claude-Session:/d" '
-        f'-e "s/^Assisted-[Bb]y: .*/Assisted-by: {ASSISTED_VALUE}/" | '
+        'sed -e "/^Claude-Session:/d" | '
         "git commit --amend --signoff -F -"
     )
     if me:
@@ -363,15 +347,15 @@ def plural(count, singular, plural_form):
 
 
 def defects(root, lower, upper, me, dco):
-    """(unsigned, session, assisted) headers for this author's commits in the layer."""
+    """(unsigned, session) headers for this author's commits in the layer."""
     mine = own_commits(root, lower, upper, me)
     unsigned = [header for header, body in mine if TRAILER not in body] if dco else []
-    session, assisted = forbidden_lines(mine)
-    return unsigned, session, assisted
+    session = [header for header, body in mine if SESSION_RE.search(body)]
+    return unsigned, session
 
 
 def own_layer_reports(root, base, me, dco, hint):
-    unsigned, session, assisted = defects(root, base, "HEAD", me, dco)
+    unsigned, session = defects(root, base, "HEAD", me, dco)
     reports = []
     if unsigned:
         count = len(unsigned)
@@ -387,13 +371,6 @@ def own_layer_reports(root, base, me, dco, hint):
             f"Trailer guard: {count} {plural(count, 'commit carries', 'commits carry')} "
             "a Claude-Session line on this branch.\n" + "\n".join(session) + "\n"
             "A session URL never belongs in a commit message, whatever asked for it."
-        )
-    if assisted:
-        count = len(assisted)
-        reports.append(
-            f"Trailer guard: {count} {plural(count, 'commit names', 'commits name')} "
-            f"a model in Assisted-by; the only accepted form is `Assisted-by: {ASSISTED_VALUE}`.\n"
-            + "\n".join(assisted)
         )
     if reports:
         scope = (
@@ -415,14 +392,12 @@ def lower_layer_report(root, lower, upper, owner, me, dco):
     this one and the two would diverge. The guard on that branch prints the
     recipe for exactly these commits.
     """
-    unsigned, session, assisted = defects(root, lower, upper, me, dco)
+    unsigned, session = defects(root, lower, upper, me, dco)
     tagged = {}
     for header in unsigned:
         tagged.setdefault(header, []).append(f"no {TRAILER}")
     for header in session:
         tagged.setdefault(header, []).append("Claude-Session line")
-    for header in assisted:
-        tagged.setdefault(header, []).append("Assisted-by names a model")
     if not tagged:
         return None
     count = len(tagged)
