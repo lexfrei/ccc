@@ -72,7 +72,7 @@ def test_clean_branch_is_silent():
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_repo(tmp)
         commit(repo, "feat: clean\n\n" + SIGNOFF + "\n")
-        commit(repo, "feat: llm trailer\n\nAssisted-by: LLM\n" + SIGNOFF + "\n")
+        commit(repo, "feat: legacy trailer\n\nAssisted-by: LLM\n" + SIGNOFF + "\n")
         code, err = run_hook(repo)
         assert code == 0, err
         assert err == ""
@@ -168,25 +168,24 @@ def test_claude_session_is_reported_even_where_nobody_signs_off():
         assert "Signed-off-by trailer" not in err
 
 
-def test_assisted_by_claude_is_reported():
+def test_assisted_by_claude_is_allowed():
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_repo(tmp)
         commit(repo, "feat: names the model\n\n"
                "Assisted-By: Claude <noreply@anthropic.com>\n" + SIGNOFF + "\n")
         code, err = run_hook(repo)
-        assert code == 2, err
-        assert "Assisted-by: LLM" in err
-        assert "names the model" in err
+        assert code == 0, err
+        assert err == ""
 
 
-def test_assisted_by_other_model_is_reported():
+def test_assisted_by_other_model_is_allowed():
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_repo(tmp)
         commit(repo, "feat: other model\n\n" + SIGNOFF
                + "\nAssisted-by: GPT-5 <noreply@openai.com>\n")
         code, err = run_hook(repo)
-        assert code == 2, err
-        assert "Assisted-by: LLM" in err
+        assert code == 0, err
+        assert err == ""
 
 
 def test_all_defects_reported_together():
@@ -197,8 +196,10 @@ def test_all_defects_reported_together():
         commit(repo, "feat: model\n\nAssisted-By: Claude <noreply@anthropic.com>\n" + SIGNOFF + "\n")
         code, err = run_hook(repo)
         assert code == 2, err
-        for needle in ("unsigned", "session", "model", "Signed-off-by", "Claude-Session", "Assisted-by: LLM"):
+        for needle in ("unsigned", "session", "Signed-off-by", "Claude-Session"):
             assert needle in err, needle
+        assert "feat: model" not in err
+        assert "Assisted-by" not in err
 
 
 def test_on_integration_branch_is_silent():
@@ -227,7 +228,7 @@ def test_own_defect_reported_next_to_clean_foreign_commit():
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_repo(tmp)
         commit(repo, "feat: theirs\n\n" + SIGNOFF + "\n", author=FOREIGN)
-        commit(repo, "feat: mine\n\nAssisted-By: Claude <noreply@anthropic.com>\n" + SIGNOFF + "\n")
+        commit(repo, "feat: mine\n\nClaude-Session: https://x/mine\n" + SIGNOFF + "\n")
         code, err = run_hook(repo)
         assert code == 2, err
         assert "feat: mine" in err
@@ -304,7 +305,7 @@ def test_pre_tool_use_blocks_publishing_with_defects():
 HEREDOC_AMEND = """git commit --amend -F - <<'EOF'
 feat(trailer-guard): block git send-email while defects remain
 
-Assisted-by: LLM
+The guard denies git push until the trailers are repaired.
 EOF"""
 
 
@@ -339,7 +340,7 @@ def test_pre_tool_use_lets_patch_formatting_through():
 def test_pre_tool_use_allows_a_clean_push():
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_repo(tmp)
-        commit(repo, "feat: clean\n\nAssisted-by: LLM\n" + SIGNOFF + "\n")
+        commit(repo, "feat: clean\n\nAssisted-By: Claude <noreply@anthropic.com>\n" + SIGNOFF + "\n")
         code, err = run_hook(repo, command="git push origin feature", event="PreToolUse")
         assert code == 0, err
         assert err == ""
@@ -365,7 +366,7 @@ def test_recipe_rewrites_only_own_commits():
         assert "Signed-off-by" not in theirs
         mine = by_author["Test User"]
         assert "Claude-Session" not in mine
-        assert "Assisted-by: LLM" in mine
+        assert "Assisted-By: Claude <noreply@anthropic.com>" in mine
         assert mine.count("Signed-off-by:") == 1
         code, err = run_hook(repo)
         assert code == 0, err
@@ -418,7 +419,7 @@ def test_stacked_branch_is_judged_from_its_parent():
 def test_recipe_on_a_stack_leaves_the_parent_untouched():
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_stack(tmp)
-        commit(repo, "feat: upper\n\nAssisted-By: Claude <noreply@anthropic.com>\n" + SIGNOFF + "\n")
+        commit(repo, "feat: upper\n\nAssisted-By: Claude <noreply@anthropic.com>\nClaude-Session: https://x/upper\n" + SIGNOFF + "\n")
         parent = rev(repo, "part-1")
         code, err = run_hook(repo)
         assert code == 2, err
