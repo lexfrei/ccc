@@ -19,12 +19,12 @@ Invoke with `/wake-up-neo:wake-up-neo`, or say that the laptop died and the sess
 
 The workflow:
 
-1. `scripts/find_sessions.py` lists the sessions that were killed. A normal exit appends `last-prompt` and `cost-state` entries to the end of a transcript, and a killed process never writes them. The script reports sessions that lack that ending, were last written before the current boot, have prompts typed by the user, and are not owned by a running process. Teammate sessions are skipped.
+1. `scripts/find_sessions.py` lists candidate sessions that were last written before the current boot, have prompts typed by the user, and are not owned by a running process. A normal exit appends `last-prompt` and `cost-state` entries, but shutdown can append them too. The script therefore treats those markers as a clean exit only when they predate boot by more than five minutes; a marker inside that window is reported with `ambiguous_clean_exit: true`. The window measures time to boot, so a delayed power-on or long OS update can still hide shutdown-closed sessions. Teammate sessions are skipped.
 2. Claude groups the sessions into tracks by what the work is: a coordinator and its workers go into one window even across repositories.
 3. `scripts/open_windows.py` opens one fullscreen window per track through the iTerm2 Python API and runs `cd <repository root> && claude --resume <id>` in each tab.
 4. Claude checks that each session registered itself, and lists what it left out and why.
 
-The clean-exit marker is an observation about the transcript format, not a documented contract. It was verified on Claude Code 2.1.327; if a later version changes what an exit writes, `CLEAN_EXIT` in `find_sessions.py` is the one place to update.
+The clean-exit markers are observations about the transcript format, not a documented contract. They were verified on Claude Code 2.1.327. `CLEAN_EXIT` defines the markers, and `CLEAN_EXIT_BOOT_WINDOW_SECONDS` defines the shutdown ambiguity window in `find_sessions.py`.
 
 Both scripts run on their own, from the plugin directory:
 

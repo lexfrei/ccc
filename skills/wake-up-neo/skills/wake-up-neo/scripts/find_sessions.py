@@ -3,8 +3,8 @@
 
 Prints a JSON array, oldest activity first. A session qualifies when its
 transcript was last written before the current boot, the user typed into it,
-it does not end with the entries a normal exit appends, and no running
-process owns it now.
+no running process owns it now, and it either lacks a normal-exit marker or
+received that marker shortly before boot.
 """
 
 import argparse
@@ -17,9 +17,10 @@ import subprocess
 import time
 from pathlib import Path
 
-# A normal exit appends these as the transcript's final entries; a killed
-# process never gets to write them.
+# A normal exit appends these as the transcript's final entries. Shutdown can
+# append them too, so they are ambiguous when written shortly before boot.
 CLEAN_EXIT = {"last-prompt", "cost-state"}
+CLEAN_EXIT_BOOT_WINDOW_SECONDS = 5 * 60
 TAIL_BYTES = 1_000_000
 WORKTREE_MARK = "/.claude/worktrees/"
 
@@ -85,7 +86,10 @@ def find_sessions(config, boot_time, days):
         if sid in live or not prompts[sid]:
             continue
         entries = read_tail(path)
-        if not entries or entries[-1].get("type") in CLEAN_EXIT:
+        if not entries:
+            continue
+        ambiguous_clean_exit = entries[-1].get("type") in CLEAN_EXIT and boot_time - mtime <= CLEAN_EXIT_BOOT_WINDOW_SECONDS
+        if entries[-1].get("type") in CLEAN_EXIT and not ambiguous_clean_exit:
             continue
         cwd = next((e["cwd"] for e in reversed(entries) if e.get("cwd")), None)
         if not cwd:
@@ -99,6 +103,7 @@ def find_sessions(config, boot_time, days):
                 "cwd": cwd,
                 "last_activity": time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(mtime)),
                 "idle_hours_before_boot": round((boot_time - mtime) / 3600, 1),
+                "ambiguous_clean_exit": ambiguous_clean_exit,
                 "prompts": len(prompts[sid]),
                 "first_prompt": prompts[sid][0][:300],
                 "last_prompt": prompts[sid][-1][:300],

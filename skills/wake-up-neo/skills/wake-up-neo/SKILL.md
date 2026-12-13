@@ -14,12 +14,13 @@ Requirements: macOS, iTerm2 with the Python API enabled (Settings → General �
 python3 scripts/find_sessions.py
 ```
 
-The script prints a JSON array. A session is listed when its transcript was last written before the current boot, the user typed into it, it does not end with the entries a normal exit appends, and no running process owns it now. Sessions that are already resumed drop out, so a second run after a partial restore lists only what is still missing. Teammates of a lead session are never listed; the lead decides whether to respawn them.
+The script prints a JSON array. A session is listed when its transcript was last written before the current boot, the user typed into it, no running process owns it now, and it either lacks a normal-exit marker or received one within five minutes before boot. Shutdown can write the same markers as a normal exit, so the second group is reported with `ambiguous_clean_exit: true` instead of being dropped. Sessions that are already resumed drop out, so a second run after a partial restore lists only what is still missing. Teammates of a lead session are never listed; the lead decides whether to respawn them.
 
 `--days N` widens or narrows how far before the boot to look (default 14).
 
-Two things the script cannot know, and you must judge:
+Three things the script cannot know, and you must judge:
 
+- `ambiguous_clean_exit: true` means the transcript has a normal-exit marker from the five minutes before boot. Shutdown writes the same marker, so do not discard the session on that basis. An explicit `/exit` in `last_prompt` shows that the user closed the session deliberately; leave it out, and otherwise keep the candidate. The window measures to boot rather than shutdown, so a delayed power-on can still leave such sessions filtered.
 - `idle_hours_before_boot` is the gap between the session's last write and the boot. A session with a small gap was certainly open. A large gap means either an idle tab left open for days or a session killed some earlier way (a closed tab, an earlier crash). Treat a large-gap session as open only when it visibly belongs to a track of certainly open sessions — a named worker of a coordinator session that is itself being restored. Otherwise leave it out and list it in the report.
 - A one-shot session whose only turn finished has nothing to return to. Leave it out and list it in the report.
 
