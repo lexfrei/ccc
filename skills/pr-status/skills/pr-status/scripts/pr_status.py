@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Status table of open pull requests: unanswered review items, CI, conflicts, waiting time."""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+# "Actionable comments posted: N" counts inline threads, not findings left in the body
+CODERABBIT_SECTIONS = re.compile(r"Actionable comments(?! posted)|Outside diff|Nitpick")
+CODERABBIT_SECTION_COUNT = re.compile(r"(?:Outside diff range comments|Nitpick comments)\s*\((\d+)\)")
+CODERABBIT_OWN_THREAD = ("#discussion_r", "actionable-inline:")
+CODERABBIT_LAYOUT_V1 = "actionable-findings-layout:v1"
+CODERABBIT_FINDING = "<!-- cr-comment:v1:"
+CODERABBIT_OVERFLOW = "<!-- coderabbit-collapsed-overflow:v1:"
+# classic headings only, with no markup in the summary: mostly confirmations and repeats, so the
+# occasional downgraded finding inside goes uncounted
+CODERABBIT_NOT_FINDINGS = re.compile(r"<summary>[^<]*(?:Additional|Duplicate) comments \(\d+\)</summary>")
+BLOCKQUOTE = re.compile(r"<(/?)blockquote>")
+CODERABBIT_ROW = "<!-- actionable-architecture-row:start"
+CODERABBIT_ROW_END = "<!-- actionable-architecture-row:end -->"
+# right after the row, as <em>…</em> inside a definition list or as _…_ without one
+CODERABBIT_ROW_INLINE = re.compile(r"\s*(?:<em>|_)?Also flagged inline")
+CODERABBIT_PAUSED = re.compile(r"paused (automatic|auto)[ -]?reviews", re.IGNORECASE)
+CODERABBIT_RESUME = "@coderabbitai resume"
+FAILING = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE", "ERROR"}
+
+PAGE_SIZE = 100
+PR_FIELDS = ("number title url isDraft state createdAt baseRefName headRefOid mergeable mergeStateStatus reviewDecision"
+             " author { login __typename } repository { defaultBranchRef { name } }")
+PR_CONNECTIONS = {
+    "reviewRequests": ("requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login }"
+                       " ... on Team { slug } }"),
+    "reviewThreads": "isResolved comments(last: 1) { nodes { author { login __typename } createdAt } }",
+    "reviews": "author { login __typename } state submittedAt body commit { oid }",
+    "comments": "author { login __typename } createdAt body",
+}
+CHECK_FIELDS = ("__typename ... on CheckRun { name conclusion status startedAt"
+                " checkSuite { workflowRun { event workflow { name } } } }"
+                " ... on StatusContext { context state createdAt }")
+
+
+def _page(name, fields, after=False):
+    cursor = ", after: $after" if after else ""
+    return f"{name}(first: {PAGE_SIZE}{cursor}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }}"
+
+
+def _query(variables, selection):
+    return f"query({variables}) {{ repository(owner: $owner, name: $name) {{ {selection} }} }}"
+
+
+def first_query():
+    connections = " ".join(_page(n, f) for n, f in PR_CONNECTIONS.items())
+    rollup = f"statusCheckRollup {{ {_page('contexts', CHECK_FIELDS)} }}"
+    return _query("$owner: String!, $name: String!, $number: Int!",
+                  f"pullRequest(number: $number) {{ {PR_FIELDS} {connections}"
+                  f" commits(last: 1) {{ nodes {{ commit {{ {rollup} }} }} }} }}")
+
+
+def pr_page_query(name):
+    return _query("$owner: String!, $name: String!, $number: Int!, $after: String!",
+                  f"pullRequest(number: $number) {{ {_page(name, PR_CONNECTIONS[name], after=True)} }}")
+
+
+def checks_page_query():
+    # pinned to the head read first: a push between pages must not splice two commits' checks
+    return _query("$owner: String!, $name: String!, $head: GitObjectID!, $after: String!",
+                  "object(oid: $head) { ... on Commit { statusCheckRollup {"
+                  f" {_page('contexts', CHECK_FIELDS, after=True)} }} }} }}")
+
+
+def _login(actor):
+    return (actor or {}).get("login") or "ghost"
+
+
+def _is_bot(actor):
+    return (actor or {}).get("__typename") == "Bot" or _login(actor).endswith("[bot]")
+
+
+def _ts(s):
+    return datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def _drop_sections(body, heading):
+    """`body` without each section whose summary matches `heading`, up to the blockquote that closes it."""
+    kept, pos = [], 0
+    for m in heading.finditer(body):
+        if m.start() < pos:
+            continue
+        kept.append(body[pos:m.start()])
+        depth, pos = 0, len(body)
+        for tag in BLOCKQUOTE.finditer(body, m.end()):
+            depth += -1 if tag.group(1) else 1
+            if depth == 0:
+                pos = tag.end()
+                break
+    kept.append(body[pos:])
+    return "".join(kept)
+
+
+def body_findings(body):
+    """Findings listed in a CodeRabbit review body that have no review thread of their own."""
+    body = body or ""
+    if CODERABBIT_LAYOUT_V1 not in body:
+        body = _drop_sections(body, CODERABBIT_NOT_FINDINGS)
+    if CODERABBIT_LAYOUT_V1 in body or CODERABBIT_FINDING in body or CODERABBIT_ROW in body:
+        rows = body.split(CODERABBIT_ROW)[1:]
+        # a row that repeats an inline comment of the same review is flagged so
+        own_rows = sum(1 for row in rows if not CODERABBIT_ROW_INLINE.match(row.partition(CODERABBIT_ROW_END)[2]))
+        return body.count(CODERABBIT_FINDING) + own_rows
+    if not CODERABBIT_SECTIONS.search(body):
+        return 0
+    items = body.split("<li>")[1:]
+    if not items:
+        return sum(int(n) for n in CODERABBIT_SECTION_COUNT.findall(body)) or 1
+    # an item that opens with a discussion link or an inline-comment marker is already a review thread
+    return sum(1 for item in items if not any(m in item[:400] for m in CODERABBIT_OWN_THREAD))
+
+
+def summarize(pr, now):
+    me = _login(pr["author"])
+    reviews = [r for r in pr["reviews"]["nodes"] if r.get("submittedAt")]
+    comments = pr["comments"]["nodes"]
+
+    mine = [c["createdAt"] for c in comments if _login(c["author"]) == me]
+    mine += [r["submittedAt"] for r in reviews if _login(r["author"]) == me]
+    last_mine = max(mine) if mine else ""
+
+    open_threads = 0
+    for t in pr["reviewThreads"]["nodes"]:
+        last = (t["comments"]["nodes"] or [{}])[-1]
+        if not t["isResolved"] and last and _login(last.get("author")) != me:
+            open_threads += 1
+
+    human = [r for r in reviews if not _is_bot(r["author"]) and _login(r["author"]) != me]
+    latest = {}
+    for r in sorted(human, key=lambda r: r["submittedAt"]):
+        if r["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+            latest[_login(r["author"])] = r
+    changes_requested = sorted(a for a, r in latest.items() if r["state"] == "CHANGES_REQUESTED")
+    approvals = [r for r in latest.values() if r["state"] == "APPROVED"]
+
+    bot_findings = sum(body_findings(r["body"]) for r in reviews
+                       if _is_bot(r["author"]) and r["submittedAt"] > last_mine)
+    # findings that do not fit a review body arrive as separate issue comments
+    bot_findings += sum(body_findings(c["body"]) for c in comments
+                        if _is_bot(c["author"]) and CODERABBIT_OVERFLOW in (c["body"] or "")
+                        and c["createdAt"] > last_mine)
+    human_review_bodies = sum(1 for r in human
+                              if r["state"] == "COMMENTED" and (r["body"] or "").strip()
+                              and r["submittedAt"] > last_mine)
+    open_comments = sum(1 for c in comments
+                        if not _is_bot(c["author"]) and _login(c["author"]) != me
+                        and c["createdAt"] > last_mine)
+    paused_at = max((c["createdAt"] for c in comments
+                     if _is_bot(c["author"]) and CODERABBIT_PAUSED.search(c["body"] or "")), default="")
+    # the pause notice quotes the resume command itself, so only a human's command counts
+    resumed_at = max((c["createdAt"] for c in comments
+                      if not _is_bot(c["author"]) and CODERABBIT_RESUME in (c["body"] or "").lower()), default="")
+
+    if human:
+        since, kind = max(r["submittedAt"] for r in human), "review"
+    else:
+        since, kind = pr["createdAt"], "opened"
+    waiting_days = (now - _ts(since)).days
+
+    approval = None
+    if approvals:
+        on_head = any((r.get("commit") or {}).get("oid") == pr["headRefOid"] for r in approvals)
+        approval = "head" if on_head else "stale"
+
+    if pr["mergeable"] == "CONFLICTING" or pr["mergeStateStatus"] == "DIRTY":
+        conflict = True
+    elif pr["mergeable"] == "UNKNOWN":
+        conflict = None
+    else:
+        conflict = False
+
+    newest = {}
+    commit_nodes = pr["commits"]["nodes"]
+    rollup = commit_nodes[-1]["commit"]["statusCheckRollup"] if commit_nodes else None
+    for c in ((rollup or {}).get("contexts") or {}).get("nodes") or []:
+        if c["__typename"] == "CheckRun":
+            # the same key `gh pr checks` deduplicates by: one check per name, workflow and event
+            run = (c.get("checkSuite") or {}).get("workflowRun") or {}
+            name, at = c["name"], c.get("startedAt") or ""
+            key = ("check", name, (run.get("workflow") or {}).get("name"), run.get("event"))
+            state = c["conclusion"] if c["status"] == "COMPLETED" else "PENDING"
+        else:
+            name, at, state = c["context"], c.get("createdAt") or "", c["state"]
+            key = ("status", name)
+        if key not in newest or at >= newest[key][0]:
+            newest[key] = (at, name, state or "PENDING")
+    ci_failing = sorted({n for _, n, s in newest.values() if s in FAILING})
+    ci_pending = sorted(n for _, n, s in newest.values() if s in ("PENDING", "EXPECTED"))
+
+    default = ((pr.get("repository") or {}).get("defaultBranchRef") or {}).get("name")
+    # a reviewer type the query does not name, such as an enterprise team, has only its __typename
+    reviewers = (n.get("requestedReviewer") or {} for n in pr["reviewRequests"]["nodes"])
+    requested = sorted(filter(None, (r.get("login") or r.get("slug") or r.get("__typename") for r in reviewers)))
+
+    return {
+        "number": pr["number"], "title": pr["title"], "url": pr["url"], "draft": pr["isDraft"],
+        "state": pr["state"], "head": pr["headRefOid"][:12], "decision": pr["reviewDecision"],
+        "open_threads": open_threads, "bot_findings": bot_findings,
+        "human_review_bodies": human_review_bodies, "open_comments": open_comments,
+        "changes_requested": changes_requested, "bot_paused": paused_at > resumed_at,
+        "waiting_days": waiting_days, "waiting_since": kind, "since": since[:10],
+        "approval": approval, "conflict": conflict,
+        "ci_failing": ci_failing, "ci_pending": ci_pending, "ci_total": len(newest),
+        "stacked_on": pr["baseRefName"] if default and pr["baseRefName"] != default else None,
+        "requested": requested,
+    }
+
+
+def gh_host():
+    return os.environ.get("GH_HOST") or "github.com"
+
+
+def parse_ref(ref, default_repo):
+    m = re.fullmatch(r"https://([^/]+)/([^/]+/[^/]+)/pull/(\d+)(?:[/?#].*)?", ref)
+    if m:
+        host = gh_host()
+        if m.group(1).lower() != host.lower():
+            raise ValueError(f"{ref} is on {m.group(1)}, but gh targets {host}; set GH_HOST to the PR's host")
+        return m.group(2), int(m.group(3))
+    m = re.fullmatch(r"([^/#\s]+/[^/#\s]+)#(\d+)", ref)
+    if m:
+        return m.group(1), int(m.group(2))
+    if ref.isdigit():
+        if not default_repo:
+            raise ValueError(f"bare PR number {ref} needs exactly one --repo")
+        return default_repo, int(ref)
+    raise ValueError(f"cannot parse PR reference: {ref}")
+
+
+def gh(*args):
+    # pinned explicitly: unset, gh would fall back to the only host in its config rather than github.com
+    env = dict(os.environ, GH_HOST=gh_host())
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip() or f"gh {' '.join(args)} failed")
+    return r.stdout
+
+
+def discover(repos, orgs, author, drafts):
+    found = []
+    for repo in repos:
+        listed = json.loads(gh("pr", "list", "--repo", repo, "--author", author, "--state", "open",
+                               "--limit", "300", "--json", "number,isDraft"))
+        if not listed:
+            # with --author, gh lists through search, which returns nothing for a repository that does not exist
+            gh("repo", "view", repo, "--json", "name")
+        for p in listed:
+            if drafts or not p["isDraft"]:
+                found.append((repo, p["number"]))
+    for org in orgs:
+        for p in json.loads(gh("search", "prs", "--owner", org, "--author", author, "--state", "open",
+                               "--limit", "300", "--json", "repository,number,isDraft")):
+            if drafts or not p["isDraft"]:
+                found.append((p["repository"]["nameWithOwner"], p["number"]))
+    return found
+
+
+def graphql(query, **variables):
+    args = ["api", "graphql", "--raw-field", f"query={query}"]
+    for key, value in variables.items():
+        # --field would turn a numeric-looking owner or repository name into an Int
+        args += ["--field" if isinstance(value, int) else "--raw-field", f"{key}={value}"]
+    return json.loads(gh(*args))["data"]["repository"]
+
+
+def _drain(connection, next_page):
+    while connection and connection["pageInfo"]["hasNextPage"]:
+        page = next_page(connection["pageInfo"]["endCursor"])
+        connection["nodes"] += page["nodes"]
+        connection["pageInfo"] = page["pageInfo"]
+
+
+def fetch(repo, number):
+    owner, name = repo.split("/", 1)
+    pr = graphql(first_query(), owner=owner, name=name, number=number)["pullRequest"]
+    for key in PR_CONNECTIONS:
+        _drain(pr[key], lambda after, key=key: graphql(
+            pr_page_query(key), owner=owner, name=name, number=number, after=after)["pullRequest"][key])
+    commits = pr["commits"]["nodes"]
+    rollup = commits[-1]["commit"]["statusCheckRollup"] if commits else None
+    _drain((rollup or {}).get("contexts"), lambda after: graphql(
+        checks_page_query(), owner=owner, name=name, head=pr["headRefOid"], after=after
+    )["object"]["statusCheckRollup"]["contexts"])
+    return pr
+
+
+def cell_unanswered(s):
+    parts = []
+    if s["changes_requested"]:
+        parts.append("changes requested: " + ", ".join(s["changes_requested"]))
+    if s["open_threads"]:
+        parts.append(f"threads: {s['open_threads']}")
+    if s["bot_findings"]:
+        parts.append(f"bot findings outside threads: {s['bot_findings']}")
+    if s["human_review_bodies"]:
+        parts.append(f"review comments: {s['human_review_bodies']}")
+    if s["open_comments"]:
+        parts.append(f"comments: {s['open_comments']}")
+    return "; ".join(parts) or "—"
+
+
+def cell_ci(s):
+    if s["ci_failing"]:
+        return "🔴 " + ", ".join(s["ci_failing"])
+    if s["ci_pending"]:
+        return f"🟡 pending {len(s['ci_pending'])}"
+    return "🟢" if s["ci_total"] else "—"
+
+
+def cell_notes(s):
+    notes = []
+    if s["state"] != "OPEN":
+        notes.append(s["state"].lower())
+    if s["draft"]:
+        notes.append("draft")
+    if s["decision"]:
+        notes.append(s["decision"])
+    if s["approval"] == "stale":
+        notes.append("approval on an older commit")
+    if s["stacked_on"]:
+        notes.append(f"base {s['stacked_on']}")
+    if s["requested"]:
+        shown = s["requested"][:3]
+        more = len(s["requested"]) - len(shown)
+        notes.append("requested: " + ", ".join(shown) + (f" +{more}" if more else ""))
+    if s["bot_paused"]:
+        notes.append("bot reviews paused")
+    return "; ".join(notes) or "—"
+
+
+def _row(*cells):
+    return "| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |"
+
+
+def render(rows):
+    lines = [_row("PR", "Title", "Waiting", "CI", "Conflict", "Unanswered", "Notes"),
+             "| --- | --- | --- | --- | --- | --- | --- |"]
+    for repo, s in rows:
+        if "error" in s:
+            lines.append(_row(f"{repo}#{s['number']}", f"error: {s['error']}", "", "", "", "", ""))
+            continue
+        waiting = f"{s['waiting_days']}d since {s['waiting_since']} {s['since']}"
+        conflict = {True: "yes", False: "no", None: "unknown"}[s["conflict"]] if s["state"] == "OPEN" else "—"
+        lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], waiting, cell_ci(s),
+                          conflict, cell_unanswered(s), cell_notes(s)))
+    return "\n".join(lines)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("prs", nargs="*", help="PR refs: owner/repo#N, URL, or N with a single --repo")
+    ap.add_argument("--repo", action="append", default=[], help="owner/repo to scan (repeatable)")
+    ap.add_argument("--org", action="append", default=[], help="owner whose repos to scan (repeatable)")
+    ap.add_argument("--author", default="@me")
+    ap.add_argument("--include-drafts", action="store_true", help="include drafts found by --repo/--org")
+    ap.add_argument("--exclude", action="append", default=[], help="PR refs to drop (repeatable)")
+    ap.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    a = ap.parse_args()
+
+    single = a.repo[0] if len(a.repo) == 1 else None
+    try:
+        targets = [parse_ref(r, single) for r in a.prs]
+        drop = {(r.lower(), n) for r, n in (parse_ref(r, single) for r in a.exclude)}
+    except ValueError as e:
+        ap.error(str(e))
+    try:
+        if a.repo and not a.prs or a.org:
+            targets += discover(a.repo if not a.prs else [], a.org, a.author, a.include_drafts)
+        if not (a.prs or a.repo or a.org):
+            repo = json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
+            targets = discover([repo], [], a.author, a.include_drafts)
+    except (RuntimeError, ValueError, KeyError) as e:
+        ap.exit(1, f"{ap.prog}: error: {e}\n")
+    # GitHub names are case-insensitive; search returns the canonical case, --repo and --exclude what was typed
+    unique = {}
+    for repo, number in targets:
+        unique.setdefault((repo.lower(), number), (repo, number))
+    targets = sorted(t for k, t in unique.items() if k not in drop)
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    rows = []
+    for repo, number in targets:
+        try:
+            s = summarize(fetch(repo, number), now)
+            if s["conflict"] is None and s["state"] == "OPEN":
+                # GitHub computes mergeability on the first read; the second read usually has it
+                time.sleep(3)
+                s = summarize(fetch(repo, number), now)
+            rows.append((repo, s))
+        except (RuntimeError, KeyError, TypeError, ValueError) as e:
+            rows.append((repo, {"number": number, "error": str(e).splitlines()[0][:120]}))
+
+    print(json.dumps([dict(s, repo=r) for r, s in rows], ensure_ascii=False, indent=1)
+          if a.format == "json" else render(rows))
+    return 1 if any("error" in s for _, s in rows) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
