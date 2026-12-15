@@ -14,6 +14,12 @@
       "category": "productivity"
     },
     {
+      "name": "pr-status",
+      "description": "Status table of open GitHub pull requests across repositories, organizations, or an explicit list: unanswered review items, red or pending CI, merge conflicts, days waiting for review, stale approvals, stacked bases, and requested reviewers",
+      "source": "./skills/pr-status",
+      "category": "productivity"
+    },
+    {
       "name": "address-pr-comments",
       "description": "End-to-end closeout of unresolved review comments across one or more GitHub PRs — verifies each thread, fixes legitimate findings with one signed commit per thread, posts approved replies, restores original branch",
       "source": "./skills/address-pr-comments",

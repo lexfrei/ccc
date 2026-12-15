@@ -1,0 +1,9 @@
+{
+  "name": "pr-status",
+  "version": "1.0.0",
+  "description": "Status table of open GitHub pull requests across repositories, organizations, or an explicit list: unanswered review items, red or pending CI, merge conflicts, days waiting for review, stale approvals, stacked bases, and requested reviewers",
+  "author": {
+    "name": "Aleksei Sviridkin",
+    "email": "f@lex.la"
+  }
+}
