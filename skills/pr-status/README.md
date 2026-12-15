@@ -9,7 +9,7 @@ One table row per open pull request: what is still unanswered, whether CI is red
 /plugin install pr-status@claude-code-companions
 ```
 
-Requirements: the [GitHub CLI](https://cli.github.com/) (`gh`), authenticated for the host, and Python 3.8 or newer. The script uses only the standard library.
+Requirements: the [GitHub CLI](https://cli.github.com/) (`gh`), authenticated for the host, and Python 3.8 or newer. The script uses only the standard library. For GitHub Enterprise Server, export `GH_HOST=<host>`.
 
 ## Skill
 

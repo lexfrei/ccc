@@ -56,7 +56,7 @@ In a body or comment without the `actionable-findings-layout:v1` marker, a secti
 
 ## Limits
 
-- PR URLs are accepted only on `github.com`.
+- One run talks to one host: the one in `GH_HOST`, or `github.com` when it is unset. The script passes that host to every `gh` call it makes, so `gh`'s own fallback to the only host it is logged in to does not apply. For GitHub Enterprise Server export `GH_HOST=<host>` before running, also when scanning the current repository; a PR URL on any other host is rejected.
 - `--repo` and `--org` discovery lists at most 300 open PRs each.
 - Architecture findings CodeRabbit lists as markdown bullets in a body without row markers, such as a `> [!WARNING]` list or an `Advisory architecture findings` block, are not counted.
 - A review request for an enterprise team is listed by its type, `EnterpriseTeam`, not by name. The type exists on github.com and on GitHub Enterprise Server 3.22 and later, and naming it in the query would fail the whole read on older servers.

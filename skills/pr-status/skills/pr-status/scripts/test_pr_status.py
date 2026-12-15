@@ -692,12 +692,51 @@ class Fetch(unittest.TestCase):
 
 
 class Refs(unittest.TestCase):
+    def setUp(self):
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("GH_HOST", None)
+
     def test_pr_references_in_every_accepted_form(self):
         self.assertEqual(pr_status.parse_ref("o/r#5", None), ("o/r", 5))
         self.assertEqual(pr_status.parse_ref("https://github.com/o/r/pull/5", None), ("o/r", 5))
+        self.assertEqual(pr_status.parse_ref("https://github.com/o/r/pull/5/files", None), ("o/r", 5))
+        self.assertEqual(pr_status.parse_ref("https://github.com/o/r/pull/5#issuecomment-1", None), ("o/r", 5))
         self.assertEqual(pr_status.parse_ref("5", "o/r"), ("o/r", 5))
         with self.assertRaises(ValueError):
             pr_status.parse_ref("5", None)
+        with self.assertRaises(ValueError):
+            pr_status.parse_ref("https://github.com/o/r/pull/5abc", None)
+
+    def test_a_url_on_the_gh_host_is_accepted(self):
+        self.assertEqual(pr_status.parse_ref("https://GitHub.com/o/r/pull/5", None), ("o/r", 5))
+        os.environ["GH_HOST"] = "GHE.example.com"
+        self.assertEqual(pr_status.parse_ref("https://ghe.example.com/o/r/pull/5", None), ("o/r", 5))
+
+    def test_a_url_on_a_host_gh_does_not_target_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "GH_HOST"):
+            pr_status.parse_ref("https://ghe.example.com/o/r/pull/5", None)
+        os.environ["GH_HOST"] = "ghe.example.com"
+        with self.assertRaisesRegex(ValueError, "GH_HOST"):
+            pr_status.parse_ref("https://github.com/o/r/pull/5", None)
+
+    def test_gh_is_pinned_to_the_host_urls_are_checked_against(self):
+        with mock.patch.object(pr_status.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")) as run:
+            pr_status.gh("api", "user")
+            self.assertEqual(run.call_args.kwargs["env"]["GH_HOST"], "github.com")
+            os.environ["GH_HOST"] = "ghe.example.com"
+            pr_status.gh("api", "user")
+            self.assertEqual(run.call_args.kwargs["env"]["GH_HOST"], "ghe.example.com")
+
+    def test_an_unparsable_reference_is_a_usage_error(self):
+        for argv in (["not-a-ref"], ["o/r#1", "--exclude", "not-a-ref"]):
+            with mock.patch.object(sys, "argv", ["pr_status.py", *argv]), \
+                    mock.patch.object(sys, "stderr", io.StringIO()) as err:
+                with self.assertRaises(SystemExit) as exit_:
+                    pr_status.main()
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn("cannot parse PR reference: not-a-ref", err.getvalue())
 
 
 if __name__ == "__main__":

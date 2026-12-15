@@ -3,6 +3,7 @@
 import argparse
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -215,10 +216,17 @@ def summarize(pr, now):
     }
 
 
+def gh_host():
+    return os.environ.get("GH_HOST") or "github.com"
+
+
 def parse_ref(ref, default_repo):
-    m = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/pull/(\d+)/?.*", ref)
+    m = re.fullmatch(r"https://([^/]+)/([^/]+/[^/]+)/pull/(\d+)(?:[/?#].*)?", ref)
     if m:
-        return m.group(1), int(m.group(2))
+        host = gh_host()
+        if m.group(1).lower() != host.lower():
+            raise ValueError(f"{ref} is on {m.group(1)}, but gh targets {host}; set GH_HOST to the PR's host")
+        return m.group(2), int(m.group(3))
     m = re.fullmatch(r"([^/#\s]+/[^/#\s]+)#(\d+)", ref)
     if m:
         return m.group(1), int(m.group(2))
@@ -230,7 +238,9 @@ def parse_ref(ref, default_repo):
 
 
 def gh(*args):
-    r = subprocess.run(["gh", *args], capture_output=True, text=True)
+    # pinned explicitly: unset, gh would fall back to the only host in its config rather than github.com
+    env = dict(os.environ, GH_HOST=gh_host())
+    r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip() or f"gh {' '.join(args)} failed")
     return r.stdout
@@ -358,7 +368,11 @@ def main():
     a = ap.parse_args()
 
     single = a.repo[0] if len(a.repo) == 1 else None
-    targets = [parse_ref(r, single) for r in a.prs]
+    try:
+        targets = [parse_ref(r, single) for r in a.prs]
+        drop = {(r.lower(), n) for r, n in (parse_ref(r, single) for r in a.exclude)}
+    except ValueError as e:
+        ap.error(str(e))
     try:
         if a.repo and not a.prs or a.org:
             targets += discover(a.repo if not a.prs else [], a.org, a.author, a.include_drafts)
@@ -368,7 +382,6 @@ def main():
     except (RuntimeError, ValueError, KeyError) as e:
         ap.exit(1, f"{ap.prog}: error: {e}\n")
     # GitHub names are case-insensitive; search returns the canonical case, --repo and --exclude what was typed
-    drop = {(r.lower(), n) for r, n in (parse_ref(r, single) for r in a.exclude)}
     unique = {}
     for repo, number in targets:
         unique.setdefault((repo.lower(), number), (repo, number))
