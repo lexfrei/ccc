@@ -27,27 +27,48 @@ CODERABBIT_PAUSED = re.compile(r"paused (automatic|auto)[ -]?reviews", re.IGNORE
 CODERABBIT_RESUME = "@coderabbitai resume"
 FAILING = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE", "ERROR"}
 
-QUERY = """
-query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) {
-      number title url isDraft state createdAt baseRefName headRefOid mergeable mergeStateStatus reviewDecision
-      author { login __typename }
-      repository { defaultBranchRef { name } }
-      reviewRequests(first: 20) { nodes { requestedReviewer { __typename
-        ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug } } } }
-      reviewThreads(first: 100) { nodes { isResolved
-        comments(last: 1) { nodes { author { login __typename } createdAt } } } }
-      reviews(last: 100) { nodes { author { login __typename } state submittedAt body commit { oid } } }
-      comments(last: 100) { nodes { author { login __typename } createdAt body } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
-        __typename
-        ... on CheckRun { name conclusion status startedAt checkSuite { workflowRun { event workflow { name } } } }
-        ... on StatusContext { context state createdAt } } } } } } }
-    }
-  }
+PAGE_SIZE = 100
+PR_FIELDS = ("number title url isDraft state createdAt baseRefName headRefOid mergeable mergeStateStatus reviewDecision"
+             " author { login __typename } repository { defaultBranchRef { name } }")
+PR_CONNECTIONS = {
+    "reviewRequests": ("requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login }"
+                       " ... on Team { slug } }"),
+    "reviewThreads": "isResolved comments(last: 1) { nodes { author { login __typename } createdAt } }",
+    "reviews": "author { login __typename } state submittedAt body commit { oid }",
+    "comments": "author { login __typename } createdAt body",
 }
-"""
+CHECK_FIELDS = ("__typename ... on CheckRun { name conclusion status startedAt"
+                " checkSuite { workflowRun { event workflow { name } } } }"
+                " ... on StatusContext { context state createdAt }")
+
+
+def _page(name, fields, after=False):
+    cursor = ", after: $after" if after else ""
+    return f"{name}(first: {PAGE_SIZE}{cursor}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }}"
+
+
+def _query(variables, selection):
+    return f"query({variables}) {{ repository(owner: $owner, name: $name) {{ {selection} }} }}"
+
+
+def first_query():
+    connections = " ".join(_page(n, f) for n, f in PR_CONNECTIONS.items())
+    rollup = f"statusCheckRollup {{ {_page('contexts', CHECK_FIELDS)} }}"
+    return _query("$owner: String!, $name: String!, $number: Int!",
+                  f"pullRequest(number: $number) {{ {PR_FIELDS} {connections}"
+                  f" commits(last: 1) {{ nodes {{ commit {{ {rollup} }} }} }} }}")
+
+
+def pr_page_query(name):
+    return _query("$owner: String!, $name: String!, $number: Int!, $after: String!",
+                  f"pullRequest(number: $number) {{ {_page(name, PR_CONNECTIONS[name], after=True)} }}")
+
+
+def checks_page_query():
+    # pinned to the head read first: a push between pages must not splice two commits' checks
+    return _query("$owner: String!, $name: String!, $head: GitObjectID!, $after: String!",
+                  "object(oid: $head) { ... on Commit { statusCheckRollup {"
+                  f" {_page('contexts', CHECK_FIELDS, after=True)} }} }} }}")
 
 
 def _login(actor):
@@ -234,11 +255,33 @@ def discover(repos, orgs, author, drafts):
     return found
 
 
+def graphql(query, **variables):
+    args = ["api", "graphql", "--raw-field", f"query={query}"]
+    for key, value in variables.items():
+        # --field would turn a numeric-looking owner or repository name into an Int
+        args += ["--field" if isinstance(value, int) else "--raw-field", f"{key}={value}"]
+    return json.loads(gh(*args))["data"]["repository"]
+
+
+def _drain(connection, next_page):
+    while connection and connection["pageInfo"]["hasNextPage"]:
+        page = next_page(connection["pageInfo"]["endCursor"])
+        connection["nodes"] += page["nodes"]
+        connection["pageInfo"] = page["pageInfo"]
+
+
 def fetch(repo, number):
     owner, name = repo.split("/", 1)
-    out = gh("api", "graphql", "--field", f"query={QUERY}", "--field", f"owner={owner}",
-             "--field", f"name={name}", "--field", f"number={number}")
-    return json.loads(out)["data"]["repository"]["pullRequest"]
+    pr = graphql(first_query(), owner=owner, name=name, number=number)["pullRequest"]
+    for key in PR_CONNECTIONS:
+        _drain(pr[key], lambda after, key=key: graphql(
+            pr_page_query(key), owner=owner, name=name, number=number, after=after)["pullRequest"][key])
+    commits = pr["commits"]["nodes"]
+    rollup = commits[-1]["commit"]["statusCheckRollup"] if commits else None
+    _drain((rollup or {}).get("contexts"), lambda after: graphql(
+        checks_page_query(), owner=owner, name=name, head=pr["headRefOid"], after=after
+    )["object"]["statusCheckRollup"]["contexts"])
+    return pr
 
 
 def cell_unanswered(s):

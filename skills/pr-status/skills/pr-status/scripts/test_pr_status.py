@@ -476,6 +476,22 @@ class Render(unittest.TestCase):
         self.assertIn("error: x \\| y", table)
 
 
+def connection(nodes, cursor=None):
+    return {"pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}, "nodes": nodes}
+
+
+def paged(pr):
+    """`pr` as a first read returns it: every connection on a single page."""
+    pr = json.loads(json.dumps(pr))
+    for key in ("reviewRequests", "reviewThreads", "reviews", "comments"):
+        pr[key] = connection(pr[key]["nodes"])
+    for commit in pr["commits"]["nodes"]:
+        rollup = commit["commit"]["statusCheckRollup"]
+        if rollup:
+            rollup["contexts"] = connection(rollup["contexts"]["nodes"])
+    return pr
+
+
 class FakeCli:
     """Answers the gh subcommands the script runs; a PR missing from `prs` reads as a plain open one."""
 
@@ -504,7 +520,8 @@ class FakeCli:
         key = (f"{v['owner']}/{v['name']}", int(v["number"]))
         if key in self.broken:
             raise RuntimeError("gh: Could not resolve to a PullRequest")
-        return json.dumps({"data": {"repository": {"pullRequest": self.prs.get(key) or node(number=key[1])}}})
+        pr = paged(self.prs.get(key) or node(number=key[1]))
+        return json.dumps({"data": {"repository": {"pullRequest": pr}}})
 
 
 class Main(unittest.TestCase):
@@ -607,6 +624,71 @@ class Stacked(unittest.TestCase):
     def test_base_other_than_the_default_branch_is_noted(self):
         self.assertEqual(pr_status.summarize(node(baseRefName="feat/parent"), NOW)["stacked_on"], "feat/parent")
         self.assertIsNone(pr_status.summarize(node(), NOW)["stacked_on"])
+
+
+class FakeGh:
+    """Answers `gh api graphql` with the first read, then with queued later pages."""
+
+    def __init__(self, first, pages=()):
+        self.first, self.pages, self.calls = first, list(pages), []
+
+    def __call__(self, *args):
+        variables = {}
+        for flag, pair in zip(args[2::2], args[3::2]):
+            key, value = pair.split("=", 1)
+            variables[key] = (flag, value)
+        self.calls.append(variables)
+        data = self.first if "after" not in variables else self.pages.pop(0)
+        return json.dumps({"data": {"repository": data}})
+
+
+class Fetch(unittest.TestCase):
+    def setUp(self):
+        self.real_gh = pr_status.gh
+
+    def tearDown(self):
+        pr_status.gh = self.real_gh
+
+    def first_read(self, **over):
+        pr = node(**{key: connection([]) for key in ("reviewRequests", "reviewThreads", "reviews", "comments")})
+        pr["commits"] = {"nodes": [{"commit": {"statusCheckRollup": None}}]}
+        pr.update(over)
+        return {"pullRequest": pr}
+
+    def test_later_pages_of_a_connection_are_read_and_appended(self):
+        fake = FakeGh(self.first_read(reviewThreads=connection([thread(user("rev"), "2026-12-10T00:00:00Z")], "t1")),
+                      [{"pullRequest": {"reviewThreads": connection([thread(user("rev"), "2026-12-11T00:00:00Z")])}}])
+        pr_status.gh = fake
+        pr = pr_status.fetch("o/r", 7)
+        self.assertEqual(len(pr["reviewThreads"]["nodes"]), 2)
+        self.assertEqual(fake.calls[1]["after"], ("--raw-field", "t1"))
+        self.assertIn("reviewThreads(first: 100, after: $after)", fake.calls[1]["query"][1])
+
+    def test_later_pages_of_checks_are_read_from_the_head_commit(self):
+        first = self.first_read(commits=checks())
+        first["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"] = connection(
+            [run("lint", "SUCCESS")], "c1")
+        fake = FakeGh(first, [{"object": {"statusCheckRollup": {"contexts": connection([run("e2e", "FAILURE")])}}}])
+        pr_status.gh = fake
+        pr = pr_status.fetch("o/r", 7)
+        self.assertEqual(pr_status.summarize(pr, NOW)["ci_failing"], ["e2e"])
+        self.assertEqual(fake.calls[1]["head"], ("--raw-field", HEAD))
+        self.assertIn("object(oid: $head)", fake.calls[1]["query"][1])
+
+    def test_a_single_page_costs_one_call(self):
+        fake = FakeGh(self.first_read())
+        pr_status.gh = fake
+        pr_status.fetch("o/r", 7)
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_string_variables_are_not_typed_by_gh(self):
+        fake = FakeGh(self.first_read())
+        pr_status.gh = fake
+        pr_status.fetch("1234/5678", 7)
+        self.assertEqual(fake.calls[0]["query"][0], "--raw-field")
+        self.assertEqual(fake.calls[0]["owner"], ("--raw-field", "1234"))
+        self.assertEqual(fake.calls[0]["name"], ("--raw-field", "5678"))
+        self.assertEqual(fake.calls[0]["number"], ("--field", "7"))
 
 
 class Refs(unittest.TestCase):

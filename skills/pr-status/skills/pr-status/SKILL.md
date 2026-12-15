@@ -5,7 +5,7 @@ description: Status table of open pull requests across one or more GitHub reposi
 
 # PR status table
 
-Builds one table row per pull request from a single GraphQL read per PR. The script decides nothing; it only reports. What to do with each row is the conversation's job.
+Builds one table row per pull request from GitHub's GraphQL API. The script decides nothing; it only reports. What to do with each row is the conversation's job.
 
 Requirements: the `gh` CLI, authenticated for the host, and Python 3.8 or newer with no third-party packages. Script paths below are relative to this skill's base directory; resolve them from there, not from the caller's working directory.
 
@@ -27,7 +27,7 @@ Resolve the scope from the request before running anything:
 python3 -I scripts/pr_status.py [--repo O/R ...] [--org O ...] [--include-drafts] [--exclude REF ...] [PR ...]
 ```
 
-`--format json` prints the same data as JSON for further processing. A PR that cannot be read becomes an error row, and the script then exits 1; a scan that fails, for example on a mistyped repository, stops the run with exit 1. Each PR costs one `gh api graphql` call, two when GitHub has not computed mergeability yet.
+`--format json` prints the same data as JSON for further processing. A PR that cannot be read becomes an error row, and the script then exits 1; a scan that fails, for example on a mistyped repository, stops the run with exit 1. Each PR costs one `gh api graphql` call plus one per further page of 100 review threads, reviews, issue comments, requested reviewers or checks; the read is repeated once when GitHub has not computed mergeability of an open PR yet.
 
 ## Reading the columns
 
@@ -56,7 +56,6 @@ In a body or comment without the `actionable-findings-layout:v1` marker, a secti
 
 ## Limits
 
-- One read per connection, no pagination: the first 100 review threads and 100 checks, the last 100 reviews and 100 issue comments, and the first 20 requested reviewers. On a PR past those sizes counts can come out short, and a failing check beyond the first 100 is not shown.
 - PR URLs are accepted only on `github.com`.
 - `--repo` and `--org` discovery lists at most 300 open PRs each.
 - Architecture findings CodeRabbit lists as markdown bullets in a body without row markers, such as a `> [!WARNING]` list or an `Advisory architecture findings` block, are not counted.
