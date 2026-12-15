@@ -5,7 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from find_sessions import find_sessions
+from find_sessions import CLEAN_EXIT_BOOT_WINDOW_SECONDS, find_sessions
 
 BOOT = 1_000_000.0
 
@@ -38,6 +38,10 @@ def test_only_killed_user_sessions_are_reported():
 
         write_session(config, "killed", [title, turn_end], BOOT - 3600, cwd="/repo/.claude/worktrees/wt")
         write_session(config, "exited", clean_exit, BOOT - 3600)
+        write_session(config, "before-shutdown-window", clean_exit, BOOT - CLEAN_EXIT_BOOT_WINDOW_SECONDS - 1)
+        write_session(config, "shutdown-window-edge", clean_exit, BOOT - CLEAN_EXIT_BOOT_WINDOW_SECONDS)
+        write_session(config, "shutdown-exit", clean_exit, BOOT - 60)
+        write_session(config, "crashed-near-boot", [turn_end], BOOT - 30)
         write_session(config, "teammate", [turn_end], BOOT - 3600, prompts=0)
         write_session(config, "ancient", [turn_end], BOOT - 90 * 86400)
         write_session(config, "after-boot", [turn_end], BOOT + 60)
@@ -46,13 +50,16 @@ def test_only_killed_user_sessions_are_reported():
 
         found = find_sessions(config, boot_time=BOOT, days=14)
 
-        assert [s["session_id"] for s in found] == ["killed"]
+        assert [s["session_id"] for s in found] == ["killed", "shutdown-window-edge", "shutdown-exit", "crashed-near-boot"]
         killed = found[0]
         assert killed["title"] == "gpu track"
         assert killed["root"] == "/repo"
         assert killed["command"] == "cd /repo && claude --resume killed"
         assert killed["idle_hours_before_boot"] == 1.0
         assert killed["last_prompt"] == "prompt 0"
+        assert not killed["ambiguous_clean_exit"]
+        assert all(s["ambiguous_clean_exit"] for s in found[1:-1])
+        assert not found[-1]["ambiguous_clean_exit"]
 
 
 if __name__ == "__main__":
