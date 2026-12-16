@@ -456,10 +456,10 @@ class Render(unittest.TestCase):
             review(user("rev"), "CHANGES_REQUESTED", "2026-12-10T00:00:00Z", body="fix")]}), NOW)
         self.assertEqual(pr_status.cell_unanswered(s), "changes requested: rev; bot findings outside threads: 2")
 
-    def test_every_cell_is_escaped_so_a_row_keeps_seven_cells(self):
+    def test_every_cell_is_escaped_so_a_row_keeps_its_cell_count(self):
         s = pr_status.summarize(node(baseRefName="feat|x", commits=checks(run("build | linux", "FAILURE"))), NOW)
-        row = pr_status.render([("o/r", s)]).splitlines()[-1]
-        self.assertEqual(len(re.split(r"(?<!\\)\|", row)) - 2, 7)
+        header, _, row = pr_status.render([("o/r", s)]).splitlines()
+        self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), header.count("|"))
 
     def test_a_reviewer_without_a_login_or_slug_is_shown_by_type(self):
         s = pr_status.summarize(node(reviewRequests={"nodes": [
@@ -606,6 +606,7 @@ class Main(unittest.TestCase):
         code, out = self.run_main(FakeCli(prs={("o/r", 1): node(number=1)}), "o/r#1", "--format", "json")
         rows = json.loads(out)
         self.assertEqual((code, len(rows), rows[0]["repo"], rows[0]["number"], rows[0]["state"]), (0, 1, "o/r", 1, "OPEN"))
+        self.assertEqual(rows[0]["review"], "n/a")
 
     def test_a_failed_read_becomes_an_error_row_and_a_failing_exit(self):
         code, out = self.run_main(FakeCli(broken=[("o/r", 2)]), "o/r#1", "o/r#2")
@@ -624,6 +625,61 @@ class Stacked(unittest.TestCase):
     def test_base_other_than_the_default_branch_is_noted(self):
         self.assertEqual(pr_status.summarize(node(baseRefName="feat/parent"), NOW)["stacked_on"], "feat/parent")
         self.assertIsNone(pr_status.summarize(node(), NOW)["stacked_on"])
+
+
+class ReviewState(unittest.TestCase):
+    def state(self, *reviews, **over):
+        s = pr_status.summarize(node(reviews={"nodes": list(reviews)}, **over), NOW)
+        return s["review"], pr_status.cell_review(s)
+
+    def test_bot_reviews_and_my_own_reviews_leave_the_state_na(self):
+        self.assertEqual(self.state(), ("n/a", "➖"))
+        self.assertEqual(self.state(review(bot("rabbit"), "COMMENTED", "2026-12-10T00:00:00Z", body="x"),
+                                    review(bot("rabbit"), "APPROVED", "2026-12-10T01:00:00Z"),
+                                    review(bot("rabbit"), "CHANGES_REQUESTED", "2026-12-10T02:00:00Z"),
+                                    review(user("me"), "COMMENTED", "2026-12-11T00:00:00Z", body="y")), ("n/a", "➖"))
+
+    def test_an_approval_on_the_head_is_ok(self):
+        self.assertEqual(self.state(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z")), ("ok", "✅"))
+
+    def test_an_approval_on_an_older_commit_says_so(self):
+        self.assertEqual(self.state(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z", commit="b" * 40)),
+                         ("ok", "✓"))
+
+    def test_a_standing_change_request_outweighs_approvals(self):
+        self.assertEqual(self.state(review(user("lead"), "APPROVED", "2026-12-10T00:00:00Z"),
+                                    review(user("rev"), "CHANGES_REQUESTED", "2026-12-11T00:00:00Z")), ("not ok", "❌"))
+
+    def test_plain_comment_reviews_are_comment_even_without_a_body(self):
+        self.assertEqual(self.state(review(user("rev"), "COMMENTED", "2026-12-10T00:00:00Z")), ("comment", "💬"))
+
+    def test_a_dismissed_approval_leaves_a_review_but_no_approval(self):
+        s = pr_status.summarize(node(reviews={"nodes": [
+            review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z", commit="b" * 40),
+            review(user("rev"), "DISMISSED", "2026-12-11T00:00:00Z")]}), NOW)
+        self.assertEqual((s["approval"], s["review"]), (None, "comment"))
+
+
+class Notes(unittest.TestCase):
+    def notes(self, *reviews, **over):
+        return pr_status.cell_notes(pr_status.summarize(node(reviews={"nodes": list(reviews)}, **over), NOW))
+
+    def test_a_github_decision_that_matches_the_review_column_is_left_out(self):
+        self.assertEqual(self.notes(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z", commit="b" * 40),
+                                    reviewDecision="APPROVED"), "—")
+        self.assertEqual(self.notes(review(user("rev"), "CHANGES_REQUESTED", "2026-12-10T00:00:00Z"),
+                                    reviewDecision="CHANGES_REQUESTED"), "—")
+        self.assertEqual(self.notes(review(user("rev"), "COMMENTED", "2026-12-10T00:00:00Z")), "—")
+        self.assertEqual(self.notes(reviewDecision=None), "—")
+
+    def test_a_github_decision_that_disagrees_with_the_review_column_is_noted(self):
+        self.assertEqual(self.notes(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z")), "REVIEW_REQUIRED")
+        self.assertEqual(self.notes(review(bot("ci"), "APPROVED", "2026-12-10T00:00:00Z"), reviewDecision="APPROVED"),
+                         "APPROVED")
+
+    def test_draft_and_paused_bot_reviews_are_noted(self):
+        self.assertEqual(self.notes(isDraft=True, comments={"nodes": [
+            comment(bot("coderabbitai"), "2026-12-10T00:00:00Z", body=Comments.PAUSED)]}), "draft; bot reviews paused")
 
 
 class FakeGh:

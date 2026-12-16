@@ -27,6 +27,9 @@ CODERABBIT_ROW_INLINE = re.compile(r"\s*(?:<em>|_)?Also flagged inline")
 CODERABBIT_PAUSED = re.compile(r"paused (automatic|auto)[ -]?reviews", re.IGNORECASE)
 CODERABBIT_RESUME = "@coderabbitai resume"
 FAILING = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE", "ERROR"}
+REVIEW_EMOJI = {"n/a": "➖", "ok": "✅", "not ok": "❌", "comment": "💬"}
+# GitHub's review decision that agrees with each state; any other decision goes to Notes
+IMPLIED_DECISION = {"ok": "APPROVED", "not ok": "CHANGES_REQUESTED", "comment": "REVIEW_REQUIRED", "n/a": "REVIEW_REQUIRED"}
 
 PAGE_SIZE = 100
 PR_FIELDS = ("number title url isDraft state createdAt baseRefName headRefOid mergeable mergeStateStatus reviewDecision"
@@ -171,6 +174,7 @@ def summarize(pr, now):
     if approvals:
         on_head = any((r.get("commit") or {}).get("oid") == pr["headRefOid"] for r in approvals)
         approval = "head" if on_head else "stale"
+    review = "not ok" if changes_requested else "ok" if approvals else "comment" if human else "n/a"
 
     if pr["mergeable"] == "CONFLICTING" or pr["mergeStateStatus"] == "DIRTY":
         conflict = True
@@ -209,7 +213,7 @@ def summarize(pr, now):
         "human_review_bodies": human_review_bodies, "open_comments": open_comments,
         "changes_requested": changes_requested, "bot_paused": paused_at > resumed_at,
         "waiting_days": waiting_days, "waiting_since": kind, "since": since[:10],
-        "approval": approval, "conflict": conflict,
+        "approval": approval, "review": review, "conflict": conflict,
         "ci_failing": ci_failing, "ci_pending": ci_pending, "ci_total": len(newest),
         "stacked_on": pr["baseRefName"] if default and pr["baseRefName"] != default else None,
         "requested": requested,
@@ -317,16 +321,19 @@ def cell_ci(s):
     return "🟢" if s["ci_total"] else "—"
 
 
+def cell_review(s):
+    # a plain check without an emoji form: one cell wide, drawn in the text colour
+    return "✓" if s["review"] == "ok" and s["approval"] == "stale" else REVIEW_EMOJI[s["review"]]
+
+
 def cell_notes(s):
     notes = []
     if s["state"] != "OPEN":
         notes.append(s["state"].lower())
     if s["draft"]:
         notes.append("draft")
-    if s["decision"]:
+    if s["decision"] and s["decision"] != IMPLIED_DECISION[s["review"]]:
         notes.append(s["decision"])
-    if s["approval"] == "stale":
-        notes.append("approval on an older commit")
     if s["stacked_on"]:
         notes.append(f"base {s['stacked_on']}")
     if s["requested"]:
@@ -343,16 +350,16 @@ def _row(*cells):
 
 
 def render(rows):
-    lines = [_row("PR", "Title", "Waiting", "CI", "Conflict", "Unanswered", "Notes"),
-             "| --- | --- | --- | --- | --- | --- | --- |"]
+    header = ["PR", "Title", "Waiting", "Rev", "CI", "Conflict", "Unanswered", "Notes"]
+    lines = [_row(*header), _row(*["---"] * len(header))]
     for repo, s in rows:
         if "error" in s:
-            lines.append(_row(f"{repo}#{s['number']}", f"error: {s['error']}", "", "", "", "", ""))
+            lines.append(_row(f"{repo}#{s['number']}", f"error: {s['error']}", *[""] * (len(header) - 2)))
             continue
         waiting = f"{s['waiting_days']}d since {s['waiting_since']} {s['since']}"
         conflict = {True: "yes", False: "no", None: "unknown"}[s["conflict"]] if s["state"] == "OPEN" else "—"
-        lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], waiting, cell_ci(s),
-                          conflict, cell_unanswered(s), cell_notes(s)))
+        lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], waiting, cell_review(s),
+                          cell_ci(s), conflict, cell_unanswered(s), cell_notes(s)))
     return "\n".join(lines)
 
 
