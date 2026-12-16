@@ -1,6 +1,6 @@
 # pr-status
 
-One table row per open pull request: what is still unanswered, whether CI is red or pending, whether the branch conflicts, how long it has waited for review, and where human review stands. The script only reports; deciding what to do with each row is left to the conversation.
+One table row per open pull request: what is still unanswered, where human review stands, whether CI is red or pending, whether the branch conflicts, how long it has waited for review, and which stack it belongs to. The script only reports; deciding what to do with each row is left to the conversation.
 
 ## Installation
 
@@ -22,12 +22,13 @@ Scope is chosen from the request: `--repo OWNER/REPO` and `--org OWNER` (both re
 Each row reports:
 
 - the human review state as an emoji: ❌ a change request stands, ✅ approved (a plain ✓ when no standing approval is on the head), 💬 only comment reviews or a dismissed decision, ➖ no human review yet;
+- the stack, in a column that appears only when a row belongs to one: GitHub's native stack number and position, or a manual stack whose base is the head branch of another open PR, with the parent PR the row sits on; the rows of a stack are listed together from the trunk up;
 - unresolved review threads whose last comment is not the author's;
 - findings CodeRabbit left only in a review body or an overflow comment, minus items that already have a thread;
 - reviewers whose change request still stands;
 - human review bodies and issue comments posted after the author's last word;
 - failing or pending checks, taking the newest run of each check on the head, with checks keyed by name, workflow and event as `gh pr checks` keys them;
-- merge conflicts, days waiting since the last human review or since opening, a base other than the default branch, requested reviewers, a note when CodeRabbit paused its reviews, and `merged` or `closed` for a named PR that is no longer open.
+- merge conflicts, days waiting since the last human review or since opening, a base other than the default branch that is not a stack, requested reviewers, a note when CodeRabbit paused its reviews, and `merged` or `closed` for a named PR that is no longer open.
 
 The column semantics, the CodeRabbit-only body parsing and the known limits are in [SKILL.md](skills/pr-status/SKILL.md).
 

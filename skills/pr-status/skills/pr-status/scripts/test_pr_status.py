@@ -457,9 +457,10 @@ class Render(unittest.TestCase):
         self.assertEqual(pr_status.cell_unanswered(s), "changes requested: rev; bot findings outside threads: 2")
 
     def test_every_cell_is_escaped_so_a_row_keeps_its_cell_count(self):
-        s = pr_status.summarize(node(baseRefName="feat|x", commits=checks(run("build | linux", "FAILURE"))), NOW)
-        header, _, row = pr_status.render([("o/r", s)]).splitlines()
-        self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), header.count("|"))
+        for base in (head_of(), head_of(3)):
+            s = pr_status.summarize(node(baseRefName="feat|x", baseRef=base, commits=checks(run("build | linux", "FAILURE"))), NOW)
+            header, _, row = pr_status.render([("o/r", s)]).splitlines()
+            self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), header.count("|"))
 
     def test_a_reviewer_without_a_login_or_slug_is_shown_by_type(self):
         s = pr_status.summarize(node(reviewRequests={"nodes": [
@@ -606,7 +607,14 @@ class Main(unittest.TestCase):
         code, out = self.run_main(FakeCli(prs={("o/r", 1): node(number=1)}), "o/r#1", "--format", "json")
         rows = json.loads(out)
         self.assertEqual((code, len(rows), rows[0]["repo"], rows[0]["number"], rows[0]["state"]), (0, 1, "o/r", 1, "OPEN"))
-        self.assertEqual(rows[0]["review"], "n/a")
+        self.assertEqual({k: rows[0][k] for k in ("review", "base", "stack", "stack_position", "stack_size", "parent")},
+                         {"review": "n/a", "base": "main", "stack": None, "stack_position": None, "stack_size": None,
+                          "parent": None})
+
+    def test_json_rows_come_in_table_order(self):
+        fake = FakeCli(prs={("o/r", 1): node(number=1, baseRefName="a", baseRef=head_of(2)), ("o/r", 2): node(number=2)})
+        rows = json.loads(self.run_main(fake, "o/r#1", "o/r#2", "--format", "json")[1])
+        self.assertEqual([r["number"] for r in rows], [2, 1])
 
     def test_a_failed_read_becomes_an_error_row_and_a_failing_exit(self):
         code, out = self.run_main(FakeCli(broken=[("o/r", 2)]), "o/r#1", "o/r#2")
@@ -621,10 +629,112 @@ class Main(unittest.TestCase):
         self.assertIn("error: Expecting value: line 1", out)
 
 
-class Stacked(unittest.TestCase):
+def head_of(*numbers, elsewhere=()):
+    """A base ref that is the head branch of the given open PRs, first those into other repositories."""
+    nodes = [{"number": n, "isCrossRepository": True} for n in elsewhere]
+    return {"associatedPullRequests": {"nodes": nodes + [{"number": n, "isCrossRepository": False} for n in numbers]}}
+
+
+def stacked(number, position, size, stack=50, base="main", parent=None):
+    return node(number=number, baseRefName=base, baseRef=head_of(parent) if parent else head_of(),
+                stack={"number": stack, "size": size}, stackEntry={"position": position})
+
+
+class Stacks(unittest.TestCase):
     def test_base_other_than_the_default_branch_is_noted(self):
         self.assertEqual(pr_status.summarize(node(baseRefName="feat/parent"), NOW)["stacked_on"], "feat/parent")
         self.assertIsNone(pr_status.summarize(node(), NOW)["stacked_on"])
+
+    def test_a_native_stack_names_its_number_position_and_parent(self):
+        s = pr_status.summarize(stacked(5600, 4, 4, stack=5601, base="feat/a", parent=5594), NOW)
+        self.assertEqual((s["stack"], s["stack_position"], s["stack_size"], s["parent"]), (5601, 4, 4, 5594))
+        self.assertEqual(pr_status.cell_stack(s), "stack 5601, 4 of 4, on #5594")
+
+    def test_the_lowest_open_pr_of_a_native_stack_sits_on_its_base_branch(self):
+        s = pr_status.summarize(stacked(5594, 3, 4, stack=5601), NOW)
+        self.assertEqual(pr_status.cell_stack(s), "stack 5601, 3 of 4, on main")
+
+    def test_a_pr_on_the_branch_of_another_open_pr_is_a_manual_stack(self):
+        s = pr_status.summarize(node(baseRefName="feat/a", baseRef=head_of(12)), NOW)
+        self.assertEqual((s["stack"], s["parent"]), (None, 12))
+        self.assertEqual(pr_status.cell_stack(s), "on #12")
+        self.assertNotIn("base", pr_status.cell_notes(s))
+
+    def test_a_base_branch_without_an_open_pr_is_not_a_stack(self):
+        s = pr_status.summarize(node(baseRefName="release-1.2", baseRef=head_of()), NOW)
+        self.assertIsNone(s["parent"])
+        self.assertEqual(pr_status.cell_stack(s), "—")
+        self.assertIn("base release-1.2", pr_status.cell_notes(s))
+
+    def test_an_open_pr_into_another_repository_is_not_a_parent(self):
+        s = pr_status.summarize(node(baseRefName="release-1.2", baseRef=head_of(elsewhere=[5])), NOW)
+        self.assertIsNone(s["parent"])
+        self.assertIn("base release-1.2", pr_status.cell_notes(s))
+        self.assertEqual(pr_status.summarize(node(baseRefName="feat/a", baseRef=head_of(12, elsewhere=[5])), NOW)["parent"], 12)
+
+    def test_an_open_pr_from_the_default_branch_is_not_a_parent(self):
+        s = pr_status.summarize(node(baseRef=head_of(3)), NOW)
+        self.assertIsNone(s["parent"])
+
+    def test_the_stack_column_appears_only_when_a_row_is_stacked(self):
+        plain = pr_status.summarize(node(), NOW)
+        self.assertEqual(pr_status.render([("o/r", plain)]).splitlines()[0],
+                         "| PR | Title | Waiting | Rev | CI | Conflict | Unanswered | Notes |")
+        rows = [("o/r", plain), ("o/r", pr_status.summarize(stacked(8, 1, 2), NOW)), ("o/r", {"number": 9, "error": "x"})]
+        lines = pr_status.render(rows).splitlines()
+        self.assertEqual(lines[0], "| PR | Title | Stack | Waiting | Rev | CI | Conflict | Unanswered | Notes |")
+        self.assertEqual({line.count(" | ") for line in lines}, {8})
+        self.assertIn("| — |", lines[2])
+
+    def test_the_bottom_of_a_manual_stack_shows_its_base_once_a_pr_above_it_is_listed(self):
+        bottom = pr_status.summarize(node(number=1), NOW)
+        top = pr_status.summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
+        table = pr_status.render([("o/r", bottom), ("o/r", top)])
+        self.assertIn("| on main |", table.splitlines()[2])
+        self.assertNotIn("on main", pr_status.render([("o/r", bottom)]))
+
+    def test_the_base_of_a_manual_stack_on_another_branch_is_not_repeated_in_notes(self):
+        bottom = pr_status.summarize(node(number=1, baseRefName="release-1.2", baseRef=head_of()), NOW)
+        top = pr_status.summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
+        row = pr_status.render([("o/r", bottom), ("o/r", top)]).splitlines()[2]
+        self.assertIn("| on release-1.2 |", row)
+        self.assertNotIn("base release-1.2", row)
+
+
+class Order(unittest.TestCase):
+    def numbers(self, *nodes):
+        rows = [("o/r", pr_status.summarize(n, NOW)) for n in nodes]
+        return [s["number"] for _, s in pr_status.stack_order(rows)]
+
+    def test_a_native_stack_runs_from_the_trunk_up_where_its_first_pr_stands(self):
+        self.assertEqual(self.numbers(node(number=10), stacked(11, 2, 2, parent=14, base="feat/a"),
+                                      node(number=12), stacked(14, 1, 2)), [10, 14, 11, 12])
+
+    def test_a_manual_stack_is_ordered_by_its_chain_of_bases(self):
+        self.assertEqual(self.numbers(node(number=20, baseRefName="b", baseRef=head_of(21)), node(number=21, baseRefName="a",
+                                      baseRef=head_of(23)), node(number=22), node(number=23)), [23, 21, 20, 22])
+
+    def test_a_manual_pr_on_top_of_a_native_stack_comes_after_its_top(self):
+        self.assertEqual(self.numbers(node(number=10, baseRefName="feat/b", baseRef=head_of(11)),
+                                      stacked(11, 2, 2, parent=14, base="feat/a"), stacked(14, 1, 2)), [14, 11, 10])
+
+    def test_a_stack_with_a_member_missing_from_the_table_stays_together(self):
+        self.assertEqual(self.numbers(stacked(30, 1, 3), node(number=31), stacked(33, 3, 3, parent=32, base="feat/b")),
+                         [30, 33, 31])
+
+    def test_bases_that_point_at_each_other_do_not_loop(self):
+        self.assertEqual(self.numbers(node(number=1, baseRefName="b", baseRef=head_of(2)),
+                                      node(number=2, baseRefName="a", baseRef=head_of(1))), [1, 2])
+
+    def test_the_same_numbers_in_two_repositories_are_different_stacks(self):
+        rows = [("o/a", pr_status.summarize(stacked(1, 2, 2, parent=2, base="x"), NOW)),
+                ("o/b", pr_status.summarize(node(number=3), NOW)),
+                ("o/b", pr_status.summarize(stacked(2, 1, 2), NOW))]
+        self.assertEqual([(r, s["number"]) for r, s in pr_status.stack_order(rows)], [("o/a", 1), ("o/b", 3), ("o/b", 2)])
+
+    def test_error_rows_keep_their_place(self):
+        rows = [("o/r", {"number": 1, "error": "x"}), ("o/r", pr_status.summarize(node(number=2), NOW))]
+        self.assertEqual(pr_status.stack_order(rows), rows)
 
 
 class ReviewState(unittest.TestCase):
@@ -736,6 +846,33 @@ class Fetch(unittest.TestCase):
         pr_status.gh = fake
         pr_status.fetch("o/r", 7)
         self.assertEqual(len(fake.calls), 1)
+
+    def test_a_server_without_stacks_is_read_without_the_stack_fields_from_then_on(self):
+        attempts = []
+
+        class OldServer(FakeGh):
+            def __call__(self, *args):
+                attempts.append("stackEntry" in args[3])
+                if attempts[-1]:
+                    raise RuntimeError("gh: Field 'stack' doesn't exist on type 'PullRequest'")
+                return super().__call__(*args)
+
+        pr_status.gh = OldServer(self.first_read())
+        with mock.patch.object(pr_status, "STACK_FIELDS", pr_status.STACK_FIELDS):
+            pr = pr_status.fetch("o/r", 7)
+            pr_status.fetch("o/r", 8)
+        self.assertEqual(attempts, [True, False, False])
+        self.assertEqual((pr_status.summarize(pr, NOW)["stack"], pr_status.summarize(pr, NOW)["parent"]), (None, None))
+
+    def test_other_read_errors_are_not_taken_for_a_server_without_stacks(self):
+        def broken(*args):
+            raise RuntimeError("gh: Field 'stackSize' doesn't exist on type 'PullRequest'")
+
+        pr_status.gh = broken
+        with mock.patch.object(pr_status, "STACK_FIELDS", pr_status.STACK_FIELDS):
+            with self.assertRaises(RuntimeError):
+                pr_status.fetch("o/r", 7)
+            self.assertIn("stackEntry", pr_status.first_query())
 
     def test_string_variables_are_not_typed_by_gh(self):
         fake = FakeGh(self.first_read())
