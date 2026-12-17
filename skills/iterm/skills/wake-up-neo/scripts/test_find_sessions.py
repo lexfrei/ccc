@@ -2,20 +2,22 @@
 
 import json
 import os
+import subprocess
 import tempfile
 from pathlib import Path
 
-from find_sessions import CLEAN_EXIT_BOOT_WINDOW_SECONDS, find_sessions
+from find_sessions import CLEAN_EXIT_BOOT_WINDOW_SECONDS, TAIL_BYTES, find_sessions
 
 BOOT = 1_000_000.0
 
 
-def write_session(config, sid, entries, mtime, prompts=1, cwd="/repo"):
+def write_session(config, sid, entries, mtime, prompts=1, cwd="/repo", text=""):
     project = config / "projects" / "-repo"
     project.mkdir(parents=True, exist_ok=True)
     path = project / f"{sid}.jsonl"
-    body = [{"type": "user", "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z"}] + entries
-    path.write_text("".join(json.dumps(e) + "\n" for e in body))
+    # a real transcript opens with entries that carry no cwd
+    body = [{"type": "mode"}, {"type": "agent-setting"}, {"type": "user", "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z", "text": text}]
+    path.write_text("not json\n" + "".join(json.dumps(e) + "\n" for e in body + entries))
     os.utime(path, (mtime, mtime))
     with open(config / "history.jsonl", "a") as history:
         for n in range(prompts):
@@ -62,6 +64,32 @@ def test_only_killed_user_sessions_are_reported():
         assert not found[-1]["ambiguous_clean_exit"]
 
 
+def test_a_session_resumes_from_the_project_it_was_launched_in():
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "config").mkdir()
+        config = make_config(Path(tmp) / "config")
+        checkout = Path(tmp) / "checkout"
+        (checkout / "sub").mkdir(parents=True)
+        subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+        elsewhere = Path(tmp) / "config" / "projects" / "-checkout" / "memory"
+        elsewhere.mkdir(parents=True)
+        # the launch directory lies outside the tail the detector reads for everything else
+        filler = [{"type": "assistant", "text": "x" * 1000}] * (TAIL_BYTES // 1000 + 10)
+        later = [{"type": "user", "cwd": str(elsewhere)}, {"type": "system", "subtype": "turn_duration"}]
+        write_session(config, "manager", filler + later, BOOT - 3600, cwd=str(checkout / "sub"))
+        write_session(config, "worker", later, BOOT - 1800, cwd="/repo/.claude/worktrees/wt")
+        write_session(config, "long-first-prompt", later, BOOT - 900, cwd=str(checkout), text="x" * (TAIL_BYTES + 10))
+
+        found = find_sessions(config, boot_time=BOOT, days=14)
+
+        root = str(checkout.resolve())
+        assert [(s["session_id"], s["root"]) for s in found] == [
+            ("manager", root), ("worker", "/repo"), ("long-first-prompt", root)]
+        assert found[0]["command"] == f"cd {root} && claude --resume manager"
+        assert found[0]["cwd"] == str(elsewhere)
+
+
 if __name__ == "__main__":
     test_only_killed_user_sessions_are_reported()
+    test_a_session_resumes_from_the_project_it_was_launched_in()
     print("ok")

@@ -44,6 +44,20 @@ def read_tail(path):
     return entries
 
 
+def launch_cwd(path):
+    """The directory the session was started in: the first working directory its transcript records."""
+    # line by line with no byte cap: a first prompt can be longer than any cap, and a cut line has no cwd
+    with open(path, "rb") as handle:
+        for line in handle:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if entry.get("cwd"):
+                return entry["cwd"]
+    return None
+
+
 def repo_root(cwd):
     if WORKTREE_MARK in cwd:
         return cwd.split(WORKTREE_MARK)[0]
@@ -94,7 +108,8 @@ def find_sessions(config, boot_time, days):
         cwd = next((e["cwd"] for e in reversed(entries) if e.get("cwd")), None)
         if not cwd:
             continue
-        root = repo_root(cwd)
+        # a later cd can leave the session anywhere; resume belongs to the project it was started in
+        root = repo_root(launch_cwd(path))
         found.append(
             {
                 "session_id": sid,
