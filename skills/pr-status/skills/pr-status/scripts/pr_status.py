@@ -27,10 +27,19 @@ CODERABBIT_ROW_INLINE = re.compile(r"\s*(?:<em>|_)?Also flagged inline")
 CODERABBIT_PAUSED = re.compile(r"paused (automatic|auto)[ -]?reviews", re.IGNORECASE)
 CODERABBIT_RESUME = "@coderabbitai resume"
 FAILING = {"FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ACTION_REQUIRED", "CANCELLED", "STALE", "ERROR"}
+REVIEW_EMOJI = {"n/a": "➖", "ok": "✅", "not ok": "❌", "comment": "💬"}
+# GitHub's review decision that agrees with each state; any other decision goes to Notes
+IMPLIED_DECISION = {"ok": "APPROVED", "not ok": "CHANGES_REQUESTED", "comment": "REVIEW_REQUIRED", "n/a": "REVIEW_REQUIRED"}
 
 PAGE_SIZE = 100
+DISCOVERY_LIMIT = 300
 PR_FIELDS = ("number title url isDraft state createdAt baseRefName headRefOid mergeable mergeStateStatus reviewDecision"
-             " author { login __typename } repository { defaultBranchRef { name } }")
+             " author { login __typename } repository { defaultBranchRef { name } }"
+             # only the first 10 open PRs from the base branch, those into other repositories too; page if they crowd it
+             " baseRef { associatedPullRequests(states: OPEN, first: 10) { nodes { number isCrossRepository } } }")
+# cleared for the rest of the run by the first server that predates stacked pull requests
+STACK_FIELDS = " stack { number size } stackEntry { position }"
+NO_STACK_FIELD = re.compile(r"Field 'stack(?:Entry)?' doesn't exist on type 'PullRequest'")
 PR_CONNECTIONS = {
     "reviewRequests": ("requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login }"
                        " ... on Team { slug } }"),
@@ -56,7 +65,7 @@ def first_query():
     connections = " ".join(_page(n, f) for n, f in PR_CONNECTIONS.items())
     rollup = f"statusCheckRollup {{ {_page('contexts', CHECK_FIELDS)} }}"
     return _query("$owner: String!, $name: String!, $number: Int!",
-                  f"pullRequest(number: $number) {{ {PR_FIELDS} {connections}"
+                  f"pullRequest(number: $number) {{ {PR_FIELDS}{STACK_FIELDS} {connections}"
                   f" commits(last: 1) {{ nodes {{ commit {{ {rollup} }} }} }} }}")
 
 
@@ -171,6 +180,7 @@ def summarize(pr, now):
     if approvals:
         on_head = any((r.get("commit") or {}).get("oid") == pr["headRefOid"] for r in approvals)
         approval = "head" if on_head else "stale"
+    review = "not ok" if changes_requested else "ok" if approvals else "comment" if human else "n/a"
 
     if pr["mergeable"] == "CONFLICTING" or pr["mergeStateStatus"] == "DIRTY":
         conflict = True
@@ -198,6 +208,12 @@ def summarize(pr, now):
     ci_pending = sorted(n for _, n, s in newest.values() if s in ("PENDING", "EXPECTED"))
 
     default = ((pr.get("repository") or {}).get("defaultBranchRef") or {}).get("name")
+    stacked_on = pr["baseRefName"] if default and pr["baseRefName"] != default else None
+    # the parent is an open PR of this repository whose head branch is this PR's base, never one from the default
+    # branch; the head ref lives here, so a PR across repositories is one into another repository
+    heads = ((pr.get("baseRef") or {}).get("associatedPullRequests") or {}).get("nodes") or []
+    parent = next((h["number"] for h in heads if not h["isCrossRepository"]), None) if stacked_on else None
+    stack, entry = pr.get("stack") or {}, pr.get("stackEntry") or {}
     # a reviewer type the query does not name, such as an enterprise team, has only its __typename
     reviewers = (n.get("requestedReviewer") or {} for n in pr["reviewRequests"]["nodes"])
     requested = sorted(filter(None, (r.get("login") or r.get("slug") or r.get("__typename") for r in reviewers)))
@@ -209,9 +225,10 @@ def summarize(pr, now):
         "human_review_bodies": human_review_bodies, "open_comments": open_comments,
         "changes_requested": changes_requested, "bot_paused": paused_at > resumed_at,
         "waiting_days": waiting_days, "waiting_since": kind, "since": since[:10],
-        "approval": approval, "conflict": conflict,
+        "author": me, "approval": approval, "review": review, "conflict": conflict,
         "ci_failing": ci_failing, "ci_pending": ci_pending, "ci_total": len(newest),
-        "stacked_on": pr["baseRefName"] if default and pr["baseRefName"] != default else None,
+        "base": pr["baseRefName"], "stacked_on": stacked_on, "parent": parent,
+        "stack": stack.get("number"), "stack_position": entry.get("position"), "stack_size": stack.get("size"),
         "requested": requested,
     }
 
@@ -242,26 +259,65 @@ def gh(*args):
     env = dict(os.environ, GH_HOST=gh_host())
     r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
     if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip() or f"gh {' '.join(args)} failed")
+        detail = r.stderr.strip() or f"gh {' '.join(args)} failed"
+        try:
+            # a REST error keeps its reason in the JSON body, not on stderr
+            detail += "".join(f": {e['message']}" for e in json.loads(r.stdout)["errors"] if e["message"] not in detail)
+        except (ValueError, KeyError, TypeError):
+            pass
+        raise RuntimeError(detail)
     return r.stdout
 
 
-def discover(repos, orgs, author, drafts):
+def team_members(team):
+    org, slug = team.split("/", 1)
+    try:
+        return gh("api", "--paginate", f"orgs/{org}/teams/{slug}/members", "--jq", ".[].login").split()
+    except RuntimeError as e:
+        raise RuntimeError(f"--exclude-team {team}: {e}") from None
+
+
+def grouped(query):
+    """`query` in parentheses when it has operators or parentheses of its own, which AND would otherwise split.
+
+    Only then: a server without GitHub's advanced issue search reads parentheses as words and finds nothing.
+    """
+    return f"( {query} )" if re.search(r"(?:^|\s)(?:OR|AND|NOT)(?:\s|$)|\(", query) else query
+
+
+def search_page(q, page):
+    # the REST search allows 30 calls a minute per user, shared with every other client of that user
+    for wait in (60, 60, 0):
+        try:
+            return json.loads(gh("api", "--method", "GET", "search/issues", "--raw-field", f"q={q}",
+                                 "--raw-field", "advanced_search=true", "--raw-field", "sort=created",
+                                 "--raw-field", f"per_page={PAGE_SIZE}", "--raw-field", f"page={page}"))
+        except RuntimeError as e:
+            if not wait or "rate limit" not in str(e).lower():
+                raise
+            print(f"warning: GitHub's search rate limit is spent; retrying in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+
+
+def discover(scopes, query, drafts):
+    """Open PRs matching `query`, GitHub search syntax, in each scope (`repo:O/R` or `user:O`), the newest first."""
     found = []
-    for repo in repos:
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--author", author, "--state", "open",
-                               "--limit", "300", "--json", "number,isDraft"))
-        if not listed:
-            # with --author, gh lists through search, which returns nothing for a repository that does not exist
-            gh("repo", "view", repo, "--json", "name")
-        for p in listed:
-            if drafts or not p["isDraft"]:
-                found.append((repo, p["number"]))
-    for org in orgs:
-        for p in json.loads(gh("search", "prs", "--owner", org, "--author", author, "--state", "open",
-                               "--limit", "300", "--json", "repository,number,isDraft")):
-            if drafts or not p["isDraft"]:
-                found.append((p["repository"]["nameWithOwner"], p["number"]))
+    for scope in scopes:
+        # the REST search takes the query word for word; gh search prs would quote words again, gh pr list rank them
+        q = " ".join(filter(None, [grouped(query), scope, "is:pr is:open", "" if drafts else "draft:false"]))
+        items, incomplete = [], False
+        while True:
+            page = search_page(q, len(items) // PAGE_SIZE + 1)
+            items += page["items"]
+            incomplete = incomplete or page.get("incomplete_results")
+            if len(page["items"]) < PAGE_SIZE or len(items) >= DISCOVERY_LIMIT:
+                break
+        if incomplete:
+            print(f"warning: the search for {scope} timed out; GitHub returned only part of it", file=sys.stderr)
+        if page["total_count"] > len(items):
+            print(f"warning: {page['total_count']} open PRs match {scope}; only the newest {len(items)} are listed",
+                  file=sys.stderr)
+        found += [(item["repository_url"].split("/repos/", 1)[1], item["number"]) for item in items]
     return found
 
 
@@ -281,8 +337,15 @@ def _drain(connection, next_page):
 
 
 def fetch(repo, number):
+    global STACK_FIELDS
     owner, name = repo.split("/", 1)
-    pr = graphql(first_query(), owner=owner, name=name, number=number)["pullRequest"]
+    try:
+        pr = graphql(first_query(), owner=owner, name=name, number=number)["pullRequest"]
+    except RuntimeError as e:
+        if not (STACK_FIELDS and NO_STACK_FIELD.search(str(e))):
+            raise
+        STACK_FIELDS = ""
+        pr = graphql(first_query(), owner=owner, name=name, number=number)["pullRequest"]
     for key in PR_CONNECTIONS:
         _drain(pr[key], lambda after, key=key: graphql(
             pr_page_query(key), owner=owner, name=name, number=number, after=after)["pullRequest"][key])
@@ -317,17 +380,32 @@ def cell_ci(s):
     return "🟢" if s["ci_total"] else "—"
 
 
-def cell_notes(s):
+def cell_review(s):
+    # a plain check without an emoji form: one cell wide, drawn in the text colour
+    return "✓" if s["review"] == "ok" and s["approval"] == "stale" else REVIEW_EMOJI[s["review"]]
+
+
+def in_stack(s):
+    return bool(s.get("stack") or s.get("parent"))
+
+
+def cell_stack(s, below=False):
+    """`below`: a listed PR sits on this one, which makes it the bottom of a manual stack."""
+    on = f"on #{s['parent']}" if s["parent"] else f"on {s['base']}"
+    if s["stack"]:
+        return f"stack {s['stack']}, {s['stack_position']} of {s['stack_size']}, {on}"
+    return on if s["parent"] or below else "—"
+
+
+def cell_notes(s, below=False):
     notes = []
     if s["state"] != "OPEN":
         notes.append(s["state"].lower())
     if s["draft"]:
         notes.append("draft")
-    if s["decision"]:
+    if s["decision"] and s["decision"] != IMPLIED_DECISION[s["review"]]:
         notes.append(s["decision"])
-    if s["approval"] == "stale":
-        notes.append("approval on an older commit")
-    if s["stacked_on"]:
+    if s["stacked_on"] and not in_stack(s) and not below:
         notes.append(f"base {s['stacked_on']}")
     if s["requested"]:
         shown = s["requested"][:3]
@@ -342,17 +420,50 @@ def _row(*cells):
     return "| " + " | ".join(c.replace("|", "\\|") for c in cells) + " |"
 
 
+def _parent_key(repo, s):
+    return repo.lower(), s.get("parent")
+
+
+def stack_order(rows):
+    """`rows` with each stack kept together where its first row stands, from the trunk up."""
+    listed = {(repo.lower(), s["number"]): s for repo, s in rows if "error" not in s}
+    groups = {}
+    for i, (repo, s) in enumerate(rows):
+        chain = [s]
+        while "error" not in s and not chain[-1].get("stack"):
+            below = listed.get(_parent_key(repo, chain[-1]))
+            if below is None or any(below is c for c in chain):
+                break
+            chain.append(below)
+        bottom = chain[-1]
+        if "error" in s:
+            key, height = i, 0
+        elif bottom.get("stack"):
+            key, height = (repo.lower(), "stack", bottom["stack"]), bottom["stack_position"] + len(chain) - 1
+        else:
+            key, height = (repo.lower(), "pr", bottom["number"]), len(chain) - 1
+        groups.setdefault(key, []).append((height, repo, s))
+    return [(repo, s) for members in groups.values() for _, repo, s in sorted(members, key=lambda m: m[0])]
+
+
 def render(rows):
-    lines = [_row("PR", "Title", "Waiting", "CI", "Conflict", "Unanswered", "Notes"),
-             "| --- | --- | --- | --- | --- | --- | --- |"]
+    parents = {_parent_key(repo, s) for repo, s in rows}
+    stacked = any(in_stack(s) for _, s in rows if "error" not in s)
+    several = len({s["author"] for _, s in rows if "error" not in s}) > 1
+    header = ["PR", "Title", *(["Author"] if several else []), *(["Stack"] if stacked else []),
+              "Waiting", "Rev", "CI", "Conflict", "Unanswered", "Notes"]
+    lines = [_row(*header), _row(*["---"] * len(header))]
     for repo, s in rows:
         if "error" in s:
-            lines.append(_row(f"{repo}#{s['number']}", f"error: {s['error']}", "", "", "", "", ""))
+            lines.append(_row(f"{repo}#{s['number']}", f"error: {s['error']}", *[""] * (len(header) - 2)))
             continue
         waiting = f"{s['waiting_days']}d since {s['waiting_since']} {s['since']}"
         conflict = {True: "yes", False: "no", None: "unknown"}[s["conflict"]] if s["state"] == "OPEN" else "—"
-        lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], waiting, cell_ci(s),
-                          conflict, cell_unanswered(s), cell_notes(s)))
+        below = (repo.lower(), s["number"]) in parents
+        stack = [cell_stack(s, below)] if stacked else []
+        author = [s["author"]] if several else []
+        lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], *author, *stack, waiting, cell_review(s),
+                          cell_ci(s), conflict, cell_unanswered(s), cell_notes(s, below)))
     return "\n".join(lines)
 
 
@@ -361,7 +472,10 @@ def main():
     ap.add_argument("prs", nargs="*", help="PR refs: owner/repo#N, URL, or N with a single --repo")
     ap.add_argument("--repo", action="append", default=[], help="owner/repo to scan (repeatable)")
     ap.add_argument("--org", action="append", default=[], help="owner whose repos to scan (repeatable)")
-    ap.add_argument("--author", default="@me")
+    ap.add_argument("--author", help="PR author to scan for, short for --search author:LOGIN; default @me")
+    ap.add_argument("--search", help="GitHub search qualifiers for --repo/--org scans; replaces the default author")
+    ap.add_argument("--exclude-team", action="append", default=[], metavar="ORG/TEAM",
+                    help="drop PRs by the team's members from scans (repeatable)")
     ap.add_argument("--include-drafts", action="store_true", help="include drafts found by --repo/--org")
     ap.add_argument("--exclude", action="append", default=[], help="PR refs to drop (repeatable)")
     ap.add_argument("--format", choices=("markdown", "json"), default="markdown")
@@ -373,12 +487,24 @@ def main():
         drop = {(r.lower(), n) for r, n in (parse_ref(r, single) for r in a.exclude)}
     except ValueError as e:
         ap.error(str(e))
+    for team in a.exclude_team:
+        if not re.fullmatch(r"[^/\s]+/[^/\s]+", team):
+            ap.error(f"--exclude-team takes ORG/TEAM, not {team}")
+    search = a.search.strip() if a.search is not None else "" if a.author else "author:@me"
+
+    def query():
+        terms = [f"author:{a.author}"] if a.author else []
+        terms += [f"-author:{login}" for team in a.exclude_team for login in team_members(team)]
+        # AND binds tighter than OR, so a search with OR joined to more terms keeps its own group
+        return " ".join(filter(None, [grouped(search) if terms else search, *terms]))
+
     try:
         if a.repo and not a.prs or a.org:
-            targets += discover(a.repo if not a.prs else [], a.org, a.author, a.include_drafts)
+            scopes = [f"repo:{r}" for r in (a.repo if not a.prs else [])] + [f"user:{o}" for o in a.org]
+            targets += discover(scopes, query(), a.include_drafts)
         if not (a.prs or a.repo or a.org):
             repo = json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
-            targets = discover([repo], [], a.author, a.include_drafts)
+            targets = discover([f"repo:{repo}"], query(), a.include_drafts)
     except (RuntimeError, ValueError, KeyError) as e:
         ap.exit(1, f"{ap.prog}: error: {e}\n")
     # GitHub names are case-insensitive; search returns the canonical case, --repo and --exclude what was typed
@@ -400,6 +526,7 @@ def main():
         except (RuntimeError, KeyError, TypeError, ValueError) as e:
             rows.append((repo, {"number": number, "error": str(e).splitlines()[0][:120]}))
 
+    rows = stack_order(rows)
     print(json.dumps([dict(s, repo=r) for r, s in rows], ensure_ascii=False, indent=1)
           if a.format == "json" else render(rows))
     return 1 if any("error" in s for _, s in rows) else 0

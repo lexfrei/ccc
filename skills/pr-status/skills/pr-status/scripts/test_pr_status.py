@@ -456,10 +456,11 @@ class Render(unittest.TestCase):
             review(user("rev"), "CHANGES_REQUESTED", "2026-12-10T00:00:00Z", body="fix")]}), NOW)
         self.assertEqual(pr_status.cell_unanswered(s), "changes requested: rev; bot findings outside threads: 2")
 
-    def test_every_cell_is_escaped_so_a_row_keeps_seven_cells(self):
-        s = pr_status.summarize(node(baseRefName="feat|x", commits=checks(run("build | linux", "FAILURE"))), NOW)
-        row = pr_status.render([("o/r", s)]).splitlines()[-1]
-        self.assertEqual(len(re.split(r"(?<!\\)\|", row)) - 2, 7)
+    def test_every_cell_is_escaped_so_a_row_keeps_its_cell_count(self):
+        for base in (head_of(), head_of(3)):
+            s = pr_status.summarize(node(baseRefName="feat|x", baseRef=base, commits=checks(run("build | linux", "FAILURE"))), NOW)
+            header, _, row = pr_status.render([("o/r", s)]).splitlines()
+            self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), header.count("|"))
 
     def test_a_reviewer_without_a_login_or_slug_is_shown_by_type(self):
         s = pr_status.summarize(node(reviewRequests={"nodes": [
@@ -495,23 +496,39 @@ def paged(pr):
 class FakeCli:
     """Answers the gh subcommands the script runs; a PR missing from `prs` reads as a plain open one."""
 
-    def __init__(self, prs=None, listed=(), searched=(), current=None, broken=(), missing=()):
-        self.prs, self.listed, self.searched = prs or {}, listed, searched
+    def __init__(self, prs=None, listed=(), searched=(), current=None, broken=(), missing=(), teams=None, incomplete=(),
+                 rate_limited=0):
+        """`listed` answers a search in repo:, `searched` one in user:, as (repository, number, draft)."""
+        self.prs, self.listed, self.searched, self.teams = prs or {}, listed, searched, teams or {}
         self.current, self.broken, self.missing, self.calls = current, broken, missing, []
+        self.incomplete, self.rate_limited, self.searches = incomplete, rate_limited, []
 
     def fetched(self):
-        reads = (dict(p.split("=", 1) for p in args[3::2]) for args in self.calls if args[0] == "api")
+        reads = (dict(p.split("=", 1) for p in args[3::2]) for args in self.calls if args[:2] == ("api", "graphql"))
         return [f"{v['owner']}/{v['name']}#{v['number']}" for v in reads]
 
     def __call__(self, *args):
         self.calls.append(args)
-        if args[:2] == ("pr", "list"):
-            repo = args[args.index("--repo") + 1]
-            return json.dumps([{"number": n, "isDraft": d} for r, n, d in self.listed if r == repo])
-        if args[:2] == ("search", "prs"):
-            owner = args[args.index("--owner") + 1]
-            return json.dumps([{"repository": {"nameWithOwner": r}, "number": n, "isDraft": d}
-                               for r, n, d in self.searched if r.split("/")[0] == owner])
+        if args[:4] == ("api", "--method", "GET", "search/issues"):
+            fields = dict(p.split("=", 1) for p in args[5::2])
+            self.searches.append(fields)
+            if self.rate_limited:
+                self.rate_limited -= 1
+                raise RuntimeError("gh: API rate limit exceeded for user ID 1. (HTTP 403)")
+            kind, name, no_drafts = re.search(r"(repo|user):(\S+) is:pr is:open( draft:false)?$", fields["q"]).groups()
+            if kind == "repo" and name in self.missing:
+                raise RuntimeError("gh: Validation Failed (HTTP 422): The listed users and repositories cannot be searched")
+            hits = [(r, n, d) for r, n, d in (self.listed if kind == "repo" else self.searched)
+                    if (r if kind == "repo" else r.split("/")[0]).lower() == name.lower() and not (d and no_drafts)]
+            size, page = int(fields["per_page"]), int(fields["page"])
+            return json.dumps({"total_count": len(hits), "incomplete_results": page in self.incomplete, "items": [
+                {"number": n, "draft": d, "repository_url": f"https://api.github.com/repos/{r}"}
+                for r, n, d in hits[(page - 1) * size:page * size]]})
+        if args[:2] == ("api", "--paginate"):
+            team = args[2]
+            if team not in self.teams:
+                raise RuntimeError("gh: Not Found (HTTP 404)")
+            return "".join(f"{login}\n" for login in self.teams[team])
         if args[:2] == ("repo", "view"):
             if args[2] in self.missing:
                 raise RuntimeError(f"GraphQL: Could not resolve to a Repository with the name '{args[2]}'.")
@@ -524,6 +541,31 @@ class FakeCli:
         return json.dumps({"data": {"repository": {"pullRequest": pr}}})
 
 
+class Authors(unittest.TestCase):
+    def test_everything_about_the_author_is_measured_against_each_prs_own_author(self):
+        s = pr_status.summarize(node(
+            author=user("alice"),
+            reviews={"nodes": [review(user("alice"), "COMMENTED", "2026-12-09T00:00:00Z", body="mine"),
+                               review(user("me"), "COMMENTED", "2026-12-11T00:00:00Z")]},
+            comments={"nodes": [comment(user("me"), "2026-12-10T00:00:00Z"),
+                                comment(user("alice"), "2026-12-12T00:00:00Z"),
+                                comment(user("me"), "2026-12-13T00:00:00Z")]},
+            reviewThreads={"nodes": [thread(user("alice"), "2026-12-12T00:00:00Z"), thread(user("me"), "2026-12-13T00:00:00Z")]}),
+            NOW)
+        self.assertEqual((s["author"], s["review"], s["open_comments"], s["open_threads"], s["waiting_since"]),
+                         ("alice", "comment", 1, 1, "review"))
+
+    def test_the_author_column_appears_only_when_rows_have_different_authors(self):
+        one = [("o/r", pr_status.summarize(node(number=n), NOW)) for n in (1, 2)]
+        self.assertNotIn("Author", pr_status.render(one))
+        two = one + [("o/r", pr_status.summarize(node(number=3, author=bot("renovate")), NOW)), ("o/r", {"number": 4, "error": "x"})]
+        lines = pr_status.render(two).splitlines()
+        self.assertEqual(lines[0], "| PR | Title | Author | Waiting | Rev | CI | Conflict | Unanswered | Notes |")
+        self.assertIn("| me |", lines[2])
+        self.assertIn("| renovate |", lines[4])
+        self.assertEqual({line.count(" | ") for line in lines}, {8})
+
+
 class Main(unittest.TestCase):
     def run_main(self, fake, *argv):
         with mock.patch.object(pr_status, "gh", fake), mock.patch.object(pr_status.time, "sleep"), \
@@ -532,16 +574,131 @@ class Main(unittest.TestCase):
             code = pr_status.main()
         return code, out.getvalue()
 
-    def test_org_scan_skips_drafts_and_passes_the_author(self):
+    def queries(self, *argv, teams=None):
+        """The query part of the search each scan sent, in repo: and in user: order, "" for none."""
+        fake = FakeCli(listed=[("o/r", 1, False)], searched=[("org/x", 2, False)], teams=teams)
+        self.run_main(fake, "--repo", "o/r", "--org", "org", *argv)
+        found = []
+        for scope in ("repo:o/r", "user:org"):
+            tail = f"{scope} is:pr is:open draft:false"
+            found.append(next(f["q"] for f in fake.searches if f["q"].endswith(tail))[:-len(tail)].strip())
+        return (*found, fake)
+
+    def test_org_scan_skips_drafts(self):
         fake = FakeCli(searched=[("org/x", 1, False), ("org/x", 2, True)])
-        self.run_main(fake, "--org", "org", "--author", "someone")
+        self.run_main(fake, "--org", "org")
         self.assertEqual(fake.fetched(), ["org/x#1"])
-        search = next(c for c in fake.calls if c[:2] == ("search", "prs"))
-        self.assertEqual(search[search.index("--author") + 1], "someone")
-        fake = FakeCli(listed=[("o/r", 1, False)])
-        self.run_main(fake, "--repo", "o/r", "--author", "someone")
-        listing = next(c for c in fake.calls if c[:2] == ("pr", "list"))
-        self.assertEqual(listing[listing.index("--author") + 1], "someone")
+
+    def test_without_an_author_or_a_search_the_scan_lists_my_prs(self):
+        self.assertEqual(self.queries()[:2], ("author:@me", "author:@me"))
+
+    def test_only_a_query_with_operators_or_parentheses_is_grouped(self):
+        self.assertEqual(self.queries("--search", "author:a OR author:b")[:2], ("( author:a OR author:b )",) * 2)
+        self.assertEqual(self.queries("--search", "(label:a)")[:2], ("( (label:a) )",) * 2)
+        for search in ("label:a AND fix", "NOT label:b fix"):
+            self.assertEqual(self.queries("--search", search)[:2], (f"( {search} )",) * 2)
+        self.assertEqual(self.queries("--search", "-label:wip ORACLE")[:2], ("-label:wip ORACLE",) * 2)
+        self.assertEqual(self.queries("--author", "a", "--search", "label:x")[:2], ("label:x author:a",) * 2)
+
+    def test_an_author_is_a_search_for_that_author(self):
+        self.assertEqual(self.queries("--author", "someone")[:2], ("author:someone", "author:someone"))
+
+    def test_a_search_replaces_the_default_author(self):
+        self.assertEqual(self.queries("--search", "-author:bot label:x")[:2], ("-author:bot label:x",) * 2)
+
+    def test_an_empty_search_lists_every_author(self):
+        for search in ("", "  "):
+            repo, org, fake = self.queries("--search", search)
+            self.assertEqual((repo, org), ("", ""))
+            self.assertEqual(fake.fetched(), ["o/r#1", "org/x#2"])
+        self.assertEqual(self.queries("--search", " ", "--author", "a")[:2], ("author:a",) * 2)
+
+    def test_an_author_and_a_search_add_up_with_the_search_grouped(self):
+        self.assertEqual(self.queries("--author", "a", "--search", "author:x OR label:bug")[:2],
+                         ("( ( author:x OR label:bug ) author:a )",) * 2)
+
+    def test_both_scans_send_the_search_word_for_word(self):
+        search = '(label:a OR label:"x y") "fix: crash" won\'t'
+        self.assertEqual(self.queries("--search", search)[:2], (f"( {search} )",) * 2)
+
+    def test_every_search_sorts_the_newest_first_with_advanced_syntax(self):
+        fake = self.queries()[2]
+        self.assertEqual({(f["sort"], f["advanced_search"]) for f in fake.searches}, {("created", "true")})
+        self.assertNotIn("order", fake.searches[0])
+
+    def test_an_excluded_team_becomes_one_exclusion_per_member(self):
+        repo, org, fake = self.queries("--search", "", "--exclude-team", "org/core", teams={"orgs/org/teams/core/members": ["a", "b"]})
+        self.assertEqual((repo, org), ("-author:a -author:b",) * 2)
+        self.assertEqual(len([c for c in fake.calls if c[:2] == ("api", "--paginate")]), 1)
+        repo = self.queries("--search", "author:x OR author:a", "--exclude-team", "org/core",
+                            teams={"orgs/org/teams/core/members": ["a"]})[0]
+        self.assertEqual(repo, "( ( author:x OR author:a ) -author:a )")
+
+    def test_an_unknown_team_stops_the_run(self):
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            with self.assertRaises(SystemExit) as exit_:
+                self.queries("--exclude-team", "org/nope")
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("org/nope", err.getvalue())
+
+    def test_a_team_not_given_as_org_slash_team_is_a_usage_error(self):
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as exit_:
+            self.run_main(FakeCli(), "--repo", "o/r", "--exclude-team", "core")
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("ORG/TEAM", err.getvalue())
+
+    def test_explicit_prs_are_not_filtered_by_the_search(self):
+        fake = FakeCli()
+        self.run_main(fake, "o/r#5", "--search=-author:me")
+        self.assertEqual(fake.fetched(), ["o/r#5"])
+
+    def test_a_scan_past_the_discovery_limit_reads_the_newest_and_warns(self):
+        limit = pr_status.DISCOVERY_LIMIT
+        for count, scope, argv in ((limit + 1, "repo:o/r", ["--repo", "o/r"]), (limit + 1, "user:org", ["--org", "org"]),
+                                   (limit, None, ["--repo", "o/r"])):
+            entries = [("o/r" if scope != "user:org" else "org/x", n, False) for n in range(1, count + 1)]
+            fake = FakeCli(listed=entries, searched=entries)
+            with mock.patch.object(pr_status, "fetch", return_value=node()) as fetch, \
+                    mock.patch.object(sys, "stderr", io.StringIO()) as err:
+                self.run_main(fake, *argv)
+            self.assertEqual((fetch.call_count, [f["page"] for f in fake.searches]), (limit, ["1", "2", "3"]), argv)
+            if scope:
+                self.assertIn(f"{limit + 1} open PRs match {scope}; only the newest {limit} are listed", err.getvalue())
+            else:
+                self.assertEqual(err.getvalue(), "")
+
+    def test_a_short_page_ends_the_scan(self):
+        fake = FakeCli(listed=[("o/r", n, False) for n in range(1, 151)])
+        self.run_main(fake, "--repo", "o/r")
+        self.assertEqual([f["page"] for f in fake.searches], ["1", "2"])
+
+    def test_incomplete_search_results_are_reported_once(self):
+        with mock.patch.object(pr_status, "fetch", return_value=node()), mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            self.run_main(FakeCli(listed=[("o/r", n, False) for n in range(1, 251)], incomplete=(1, 2)), "--repo", "o/r")
+        self.assertEqual(err.getvalue().count("search for repo:o/r timed out"), 1)
+
+    def test_drafts_are_left_out_inside_the_search_so_they_do_not_use_up_the_limit(self):
+        fake = FakeCli(listed=[("o/r", 1, True), ("o/r", 2, False)])
+        self.run_main(fake, "--repo", "o/r")
+        self.assertTrue(fake.searches[0]["q"].endswith(" draft:false"))
+        fake = FakeCli(listed=[("o/r", 1, True), ("o/r", 2, False)])
+        self.run_main(fake, "--repo", "o/r", "--include-drafts")
+        self.assertNotIn("draft:", fake.searches[0]["q"])
+        self.assertEqual(fake.fetched(), ["o/r#1", "o/r#2"])
+
+    def test_a_spent_search_rate_limit_is_waited_out(self):
+        fake = FakeCli(listed=[("o/r", 1, False)], rate_limited=2)
+        with mock.patch.object(pr_status.time, "sleep") as sleep, mock.patch.object(sys, "stderr", io.StringIO()) as err:
+            with mock.patch.object(pr_status, "gh", fake), mock.patch.object(sys, "argv", ["pr_status.py", "--repo", "o/r"]), \
+                    mock.patch.object(sys, "stdout", io.StringIO()):
+                pr_status.main()
+        self.assertEqual([c.args for c in sleep.call_args_list], [(60,), (60,)])
+        self.assertEqual(fake.fetched(), ["o/r#1"])
+        self.assertIn("rate limit", err.getvalue())
+        with mock.patch.object(sys, "stderr", io.StringIO()) as err, self.assertRaises(SystemExit) as exit_:
+            self.run_main(FakeCli(listed=[("o/r", 1, False)], rate_limited=3), "--repo", "o/r")
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("API rate limit exceeded", err.getvalue())
 
     def test_drafts_found_by_a_scan_are_skipped_unless_asked_for(self):
         listed = [("o/r", 1, False), ("o/r", 2, True)]
@@ -556,7 +713,7 @@ class Main(unittest.TestCase):
         fake = FakeCli(listed=[("a/b", 1, False)], searched=[("org/x", 3, False)])
         self.run_main(fake, "--repo", "a/b", "5", "c/d#9", "--org", "org")
         self.assertEqual(fake.fetched(), ["a/b#5", "c/d#9", "org/x#3"])
-        self.assertFalse([c for c in fake.calls if c[:2] == ("pr", "list")])
+        self.assertEqual([f["q"] for f in fake.searches], ["author:@me user:org is:pr is:open draft:false"])
 
     def test_without_a_scope_the_current_repository_is_scanned(self):
         fake = FakeCli(listed=[("o/here", 4, False)], current="o/here")
@@ -571,13 +728,15 @@ class Main(unittest.TestCase):
             self.assertNotIn(("repo", "view", "--json", "nameWithOwner"), fake.calls, argv)
 
     def test_a_mistyped_repository_is_an_error_not_an_empty_scan(self):
+        fake = FakeCli(missing=["o/typo"])
         with mock.patch.object(sys, "stderr", io.StringIO()) as err:
             with self.assertRaises(SystemExit) as exit_:
-                self.run_main(FakeCli(missing=["o/typo"]), "--repo", "o/typo")
+                self.run_main(fake, "--repo", "o/typo", "--search=")
         self.assertEqual(exit_.exception.code, 1)
-        self.assertIn("Could not resolve to a Repository with the name 'o/typo'", err.getvalue())
+        self.assertIn("cannot be searched", err.getvalue())
+        self.assertEqual(len(fake.searches), 1)
 
-    def test_a_repository_with_open_prs_is_not_checked_again(self):
+    def test_a_scan_does_not_look_the_repository_up_separately(self):
         fake = FakeCli(listed=[("o/r", 1, False)])
         self.run_main(fake, "--repo", "o/r")
         self.assertFalse([c for c in fake.calls if c[:2] == ("repo", "view")])
@@ -606,6 +765,14 @@ class Main(unittest.TestCase):
         code, out = self.run_main(FakeCli(prs={("o/r", 1): node(number=1)}), "o/r#1", "--format", "json")
         rows = json.loads(out)
         self.assertEqual((code, len(rows), rows[0]["repo"], rows[0]["number"], rows[0]["state"]), (0, 1, "o/r", 1, "OPEN"))
+        self.assertEqual({k: rows[0][k] for k in ("review", "base", "stack", "stack_position", "stack_size", "parent", "author")},
+                         {"review": "n/a", "base": "main", "stack": None, "stack_position": None, "stack_size": None,
+                          "parent": None, "author": "me"})
+
+    def test_json_rows_come_in_table_order(self):
+        fake = FakeCli(prs={("o/r", 1): node(number=1, baseRefName="a", baseRef=head_of(2)), ("o/r", 2): node(number=2)})
+        rows = json.loads(self.run_main(fake, "o/r#1", "o/r#2", "--format", "json")[1])
+        self.assertEqual([r["number"] for r in rows], [2, 1])
 
     def test_a_failed_read_becomes_an_error_row_and_a_failing_exit(self):
         code, out = self.run_main(FakeCli(broken=[("o/r", 2)]), "o/r#1", "o/r#2")
@@ -620,10 +787,167 @@ class Main(unittest.TestCase):
         self.assertIn("error: Expecting value: line 1", out)
 
 
-class Stacked(unittest.TestCase):
+def head_of(*numbers, elsewhere=()):
+    """A base ref that is the head branch of the given open PRs, first those into other repositories."""
+    nodes = [{"number": n, "isCrossRepository": True} for n in elsewhere]
+    return {"associatedPullRequests": {"nodes": nodes + [{"number": n, "isCrossRepository": False} for n in numbers]}}
+
+
+def stacked(number, position, size, stack=50, base="main", parent=None):
+    return node(number=number, baseRefName=base, baseRef=head_of(parent) if parent else head_of(),
+                stack={"number": stack, "size": size}, stackEntry={"position": position})
+
+
+class Stacks(unittest.TestCase):
     def test_base_other_than_the_default_branch_is_noted(self):
         self.assertEqual(pr_status.summarize(node(baseRefName="feat/parent"), NOW)["stacked_on"], "feat/parent")
         self.assertIsNone(pr_status.summarize(node(), NOW)["stacked_on"])
+
+    def test_a_native_stack_names_its_number_position_and_parent(self):
+        s = pr_status.summarize(stacked(5600, 4, 4, stack=5601, base="feat/a", parent=5594), NOW)
+        self.assertEqual((s["stack"], s["stack_position"], s["stack_size"], s["parent"]), (5601, 4, 4, 5594))
+        self.assertEqual(pr_status.cell_stack(s), "stack 5601, 4 of 4, on #5594")
+
+    def test_the_lowest_open_pr_of_a_native_stack_sits_on_its_base_branch(self):
+        s = pr_status.summarize(stacked(5594, 3, 4, stack=5601), NOW)
+        self.assertEqual(pr_status.cell_stack(s), "stack 5601, 3 of 4, on main")
+
+    def test_a_pr_on_the_branch_of_another_open_pr_is_a_manual_stack(self):
+        s = pr_status.summarize(node(baseRefName="feat/a", baseRef=head_of(12)), NOW)
+        self.assertEqual((s["stack"], s["parent"]), (None, 12))
+        self.assertEqual(pr_status.cell_stack(s), "on #12")
+        self.assertNotIn("base", pr_status.cell_notes(s))
+
+    def test_a_base_branch_without_an_open_pr_is_not_a_stack(self):
+        s = pr_status.summarize(node(baseRefName="release-1.2", baseRef=head_of()), NOW)
+        self.assertIsNone(s["parent"])
+        self.assertEqual(pr_status.cell_stack(s), "—")
+        self.assertIn("base release-1.2", pr_status.cell_notes(s))
+
+    def test_an_open_pr_into_another_repository_is_not_a_parent(self):
+        s = pr_status.summarize(node(baseRefName="release-1.2", baseRef=head_of(elsewhere=[5])), NOW)
+        self.assertIsNone(s["parent"])
+        self.assertIn("base release-1.2", pr_status.cell_notes(s))
+        self.assertEqual(pr_status.summarize(node(baseRefName="feat/a", baseRef=head_of(12, elsewhere=[5])), NOW)["parent"], 12)
+
+    def test_an_open_pr_from_the_default_branch_is_not_a_parent(self):
+        s = pr_status.summarize(node(baseRef=head_of(3)), NOW)
+        self.assertIsNone(s["parent"])
+
+    def test_the_stack_column_appears_only_when_a_row_is_stacked(self):
+        plain = pr_status.summarize(node(), NOW)
+        self.assertEqual(pr_status.render([("o/r", plain)]).splitlines()[0],
+                         "| PR | Title | Waiting | Rev | CI | Conflict | Unanswered | Notes |")
+        rows = [("o/r", plain), ("o/r", pr_status.summarize(stacked(8, 1, 2), NOW)), ("o/r", {"number": 9, "error": "x"})]
+        lines = pr_status.render(rows).splitlines()
+        self.assertEqual(lines[0], "| PR | Title | Stack | Waiting | Rev | CI | Conflict | Unanswered | Notes |")
+        self.assertEqual({line.count(" | ") for line in lines}, {8})
+        self.assertIn("| — |", lines[2])
+
+    def test_the_bottom_of_a_manual_stack_shows_its_base_once_a_pr_above_it_is_listed(self):
+        bottom = pr_status.summarize(node(number=1), NOW)
+        top = pr_status.summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
+        table = pr_status.render([("o/r", bottom), ("o/r", top)])
+        self.assertIn("| on main |", table.splitlines()[2])
+        self.assertNotIn("on main", pr_status.render([("o/r", bottom)]))
+
+    def test_the_base_of_a_manual_stack_on_another_branch_is_not_repeated_in_notes(self):
+        bottom = pr_status.summarize(node(number=1, baseRefName="release-1.2", baseRef=head_of()), NOW)
+        top = pr_status.summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
+        row = pr_status.render([("o/r", bottom), ("o/r", top)]).splitlines()[2]
+        self.assertIn("| on release-1.2 |", row)
+        self.assertNotIn("base release-1.2", row)
+
+
+class Order(unittest.TestCase):
+    def numbers(self, *nodes):
+        rows = [("o/r", pr_status.summarize(n, NOW)) for n in nodes]
+        return [s["number"] for _, s in pr_status.stack_order(rows)]
+
+    def test_a_native_stack_runs_from_the_trunk_up_where_its_first_pr_stands(self):
+        self.assertEqual(self.numbers(node(number=10), stacked(11, 2, 2, parent=14, base="feat/a"),
+                                      node(number=12), stacked(14, 1, 2)), [10, 14, 11, 12])
+
+    def test_a_manual_stack_is_ordered_by_its_chain_of_bases(self):
+        self.assertEqual(self.numbers(node(number=20, baseRefName="b", baseRef=head_of(21)), node(number=21, baseRefName="a",
+                                      baseRef=head_of(23)), node(number=22), node(number=23)), [23, 21, 20, 22])
+
+    def test_a_manual_pr_on_top_of_a_native_stack_comes_after_its_top(self):
+        self.assertEqual(self.numbers(node(number=10, baseRefName="feat/b", baseRef=head_of(11)),
+                                      stacked(11, 2, 2, parent=14, base="feat/a"), stacked(14, 1, 2)), [14, 11, 10])
+
+    def test_a_stack_with_a_member_missing_from_the_table_stays_together(self):
+        self.assertEqual(self.numbers(stacked(30, 1, 3), node(number=31), stacked(33, 3, 3, parent=32, base="feat/b")),
+                         [30, 33, 31])
+
+    def test_bases_that_point_at_each_other_do_not_loop(self):
+        self.assertEqual(self.numbers(node(number=1, baseRefName="b", baseRef=head_of(2)),
+                                      node(number=2, baseRefName="a", baseRef=head_of(1))), [1, 2])
+
+    def test_the_same_numbers_in_two_repositories_are_different_stacks(self):
+        rows = [("o/a", pr_status.summarize(stacked(1, 2, 2, parent=2, base="x"), NOW)),
+                ("o/b", pr_status.summarize(node(number=3), NOW)),
+                ("o/b", pr_status.summarize(stacked(2, 1, 2), NOW))]
+        self.assertEqual([(r, s["number"]) for r, s in pr_status.stack_order(rows)], [("o/a", 1), ("o/b", 3), ("o/b", 2)])
+
+    def test_error_rows_keep_their_place(self):
+        rows = [("o/r", {"number": 1, "error": "x"}), ("o/r", pr_status.summarize(node(number=2), NOW))]
+        self.assertEqual(pr_status.stack_order(rows), rows)
+
+
+class ReviewState(unittest.TestCase):
+    def state(self, *reviews, **over):
+        s = pr_status.summarize(node(reviews={"nodes": list(reviews)}, **over), NOW)
+        return s["review"], pr_status.cell_review(s)
+
+    def test_bot_reviews_and_my_own_reviews_leave_the_state_na(self):
+        self.assertEqual(self.state(), ("n/a", "➖"))
+        self.assertEqual(self.state(review(bot("rabbit"), "COMMENTED", "2026-12-10T00:00:00Z", body="x"),
+                                    review(bot("rabbit"), "APPROVED", "2026-12-10T01:00:00Z"),
+                                    review(bot("rabbit"), "CHANGES_REQUESTED", "2026-12-10T02:00:00Z"),
+                                    review(user("me"), "COMMENTED", "2026-12-11T00:00:00Z", body="y")), ("n/a", "➖"))
+
+    def test_an_approval_on_the_head_is_ok(self):
+        self.assertEqual(self.state(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z")), ("ok", "✅"))
+
+    def test_an_approval_on_an_older_commit_says_so(self):
+        self.assertEqual(self.state(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z", commit="b" * 40)),
+                         ("ok", "✓"))
+
+    def test_a_standing_change_request_outweighs_approvals(self):
+        self.assertEqual(self.state(review(user("lead"), "APPROVED", "2026-12-10T00:00:00Z"),
+                                    review(user("rev"), "CHANGES_REQUESTED", "2026-12-11T00:00:00Z")), ("not ok", "❌"))
+
+    def test_plain_comment_reviews_are_comment_even_without_a_body(self):
+        self.assertEqual(self.state(review(user("rev"), "COMMENTED", "2026-12-10T00:00:00Z")), ("comment", "💬"))
+
+    def test_a_dismissed_approval_leaves_a_review_but_no_approval(self):
+        s = pr_status.summarize(node(reviews={"nodes": [
+            review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z", commit="b" * 40),
+            review(user("rev"), "DISMISSED", "2026-12-11T00:00:00Z")]}), NOW)
+        self.assertEqual((s["approval"], s["review"]), (None, "comment"))
+
+
+class Notes(unittest.TestCase):
+    def notes(self, *reviews, **over):
+        return pr_status.cell_notes(pr_status.summarize(node(reviews={"nodes": list(reviews)}, **over), NOW))
+
+    def test_a_github_decision_that_matches_the_review_column_is_left_out(self):
+        self.assertEqual(self.notes(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z", commit="b" * 40),
+                                    reviewDecision="APPROVED"), "—")
+        self.assertEqual(self.notes(review(user("rev"), "CHANGES_REQUESTED", "2026-12-10T00:00:00Z"),
+                                    reviewDecision="CHANGES_REQUESTED"), "—")
+        self.assertEqual(self.notes(review(user("rev"), "COMMENTED", "2026-12-10T00:00:00Z")), "—")
+        self.assertEqual(self.notes(reviewDecision=None), "—")
+
+    def test_a_github_decision_that_disagrees_with_the_review_column_is_noted(self):
+        self.assertEqual(self.notes(review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z")), "REVIEW_REQUIRED")
+        self.assertEqual(self.notes(review(bot("ci"), "APPROVED", "2026-12-10T00:00:00Z"), reviewDecision="APPROVED"),
+                         "APPROVED")
+
+    def test_draft_and_paused_bot_reviews_are_noted(self):
+        self.assertEqual(self.notes(isDraft=True, comments={"nodes": [
+            comment(bot("coderabbitai"), "2026-12-10T00:00:00Z", body=Comments.PAUSED)]}), "draft; bot reviews paused")
 
 
 class FakeGh:
@@ -681,6 +1005,33 @@ class Fetch(unittest.TestCase):
         pr_status.fetch("o/r", 7)
         self.assertEqual(len(fake.calls), 1)
 
+    def test_a_server_without_stacks_is_read_without_the_stack_fields_from_then_on(self):
+        attempts = []
+
+        class OldServer(FakeGh):
+            def __call__(self, *args):
+                attempts.append("stackEntry" in args[3])
+                if attempts[-1]:
+                    raise RuntimeError("gh: Field 'stack' doesn't exist on type 'PullRequest'")
+                return super().__call__(*args)
+
+        pr_status.gh = OldServer(self.first_read())
+        with mock.patch.object(pr_status, "STACK_FIELDS", pr_status.STACK_FIELDS):
+            pr = pr_status.fetch("o/r", 7)
+            pr_status.fetch("o/r", 8)
+        self.assertEqual(attempts, [True, False, False])
+        self.assertEqual((pr_status.summarize(pr, NOW)["stack"], pr_status.summarize(pr, NOW)["parent"]), (None, None))
+
+    def test_other_read_errors_are_not_taken_for_a_server_without_stacks(self):
+        def broken(*args):
+            raise RuntimeError("gh: Field 'stackSize' doesn't exist on type 'PullRequest'")
+
+        pr_status.gh = broken
+        with mock.patch.object(pr_status, "STACK_FIELDS", pr_status.STACK_FIELDS):
+            with self.assertRaises(RuntimeError):
+                pr_status.fetch("o/r", 7)
+            self.assertIn("stackEntry", pr_status.first_query())
+
     def test_string_variables_are_not_typed_by_gh(self):
         fake = FakeGh(self.first_read())
         pr_status.gh = fake
@@ -720,6 +1071,24 @@ class Refs(unittest.TestCase):
         os.environ["GH_HOST"] = "ghe.example.com"
         with self.assertRaisesRegex(ValueError, "GH_HOST"):
             pr_status.parse_ref("https://github.com/o/r/pull/5", None)
+
+    def test_a_rest_error_keeps_the_reason_from_its_body(self):
+        body = json.dumps({"message": "Validation Failed", "errors": [{"message": "The listed users cannot be searched"}]})
+        failed = mock.Mock(returncode=1, stderr="gh: Validation Failed (HTTP 422)\n", stdout=body)
+        with mock.patch.object(pr_status.subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(RuntimeError, r"^gh: Validation Failed \(HTTP 422\): The listed users cannot be searched$"):
+                pr_status.gh("api", "search/issues")
+        same = mock.Mock(returncode=1, stderr="gh: Field 'x' doesn't exist\n", stdout=json.dumps({"errors": [{"message": "Field 'x' doesn't exist"}]}))
+        with mock.patch.object(pr_status.subprocess, "run", return_value=same):
+            with self.assertRaisesRegex(RuntimeError, r"^gh: Field 'x' doesn't exist$"):
+                pr_status.gh("api", "graphql")
+
+    def test_an_error_without_reasons_in_its_body_is_reported_as_gh_printed_it(self):
+        for stdout in ("", '{"message": "Not Found"}', "not json"):
+            failed = mock.Mock(returncode=1, stderr="gh: Not Found (HTTP 404)\n", stdout=stdout)
+            with mock.patch.object(pr_status.subprocess, "run", return_value=failed):
+                with self.assertRaisesRegex(RuntimeError, r"^gh: Not Found \(HTTP 404\)$"):
+                    pr_status.gh("api", "orgs/o/teams/t/members")
 
     def test_gh_is_pinned_to_the_host_urls_are_checked_against(self):
         with mock.patch.object(pr_status.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")) as run:
