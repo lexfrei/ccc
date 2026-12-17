@@ -38,7 +38,7 @@ Write the plan as a JSON array of windows, each an array of the `command` string
 uv run --script scripts/open_windows.py plan.json
 ```
 
-Each window opens fullscreen. The `command` runs `claude --resume <id>` from the repository root, never from a worktree: a session started in a worktree is found from the root, and returns to its worktree by itself if it was working there.
+Each window opens fullscreen. The `command` runs `claude --resume <id>` from the root of the repository the session was started in, never from a worktree: a session started in a worktree is found from the root, and returns to its worktree by itself if it was working there. The script takes that repository from the first working directory the transcript records, not the last, because a later `cd` can leave a long-lived session in an unrelated directory such as a memory or plugin cache folder.
 
 The user asked for the sessions back, so open the windows without a confirmation round; a wrongly opened tab costs one keystroke to close.
 
