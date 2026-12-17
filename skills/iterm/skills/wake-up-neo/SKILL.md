@@ -14,7 +14,7 @@ Requirements: macOS, iTerm2 with the Python API enabled (Settings â†’ General â†
 python3 scripts/find_sessions.py
 ```
 
-The script prints a JSON array. A session is listed when its transcript was last written before the current boot, the user typed into it, no running process owns it now, and it either lacks a normal-exit marker or received one within five minutes before boot. Shutdown can write the same markers as a normal exit, so the second group is reported with `ambiguous_clean_exit: true` instead of being dropped. Sessions that are already resumed drop out, so a second run after a partial restore lists only what is still missing. Teammates of a lead session are never listed; the lead decides whether to respawn them.
+The script prints a JSON array. A session is listed when its transcript was last written before the current boot, the user typed into it, no running process owns it now, and it either lacks a normal-exit marker or received one within five minutes before boot. Shutdown can write the same markers as a normal exit, so the second group is reported with `ambiguous_clean_exit: true` instead of being dropped. Sessions that are already resumed drop out, so a second run after a partial restore lists only what is still missing. A session whose transcript exists in more than one project folder, as when a worktree session was resumed from the repository root, is listed once and judged by its newest copy. Teammates of a lead session are never listed; the lead decides whether to respawn them.
 
 `--days N` widens or narrows how far before the boot to look (default 14).
 
@@ -38,7 +38,7 @@ Write the plan as a JSON array of windows, each an array of the `command` string
 uv run --script scripts/open_windows.py plan.json
 ```
 
-Each window opens fullscreen. The `command` runs `claude --resume <id>` from the root of the repository the session was started in, never from a worktree: a session started in a worktree is found from the root, and returns to its worktree by itself if it was working there. The script takes that repository from the first working directory the transcript records, not the last, because a later `cd` can leave a long-lived session in an unrelated directory such as a memory or plugin cache folder.
+Each window opens fullscreen. The `command` runs `claude --resume <id>` from the root of the repository the session was started in, or from the launch directory itself when that is outside any repository, never from a worktree: a session started in a worktree is found from the root, and returns to its worktree by itself if it was working there. The script takes that repository from the first working directory the transcript records, not the last, because a later `cd` can leave a long-lived session in an unrelated directory such as a memory or plugin cache folder.
 
 The user asked for the sessions back, so open the windows without a confirmation round; a wrongly opened tab costs one keystroke to close.
 

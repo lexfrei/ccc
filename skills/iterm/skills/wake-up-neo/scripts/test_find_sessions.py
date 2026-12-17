@@ -11,11 +11,11 @@ from find_sessions import CLEAN_EXIT_BOOT_WINDOW_SECONDS, TAIL_BYTES, find_sessi
 BOOT = 1_000_000.0
 
 
-def write_session(config, sid, entries, mtime, prompts=1, cwd="/repo", text=""):
-    project = config / "projects" / "-repo"
+def write_session(config, sid, entries, mtime, prompts=1, cwd="/repo", text="", folder="-repo"):
+    project = config / "projects" / folder
     project.mkdir(parents=True, exist_ok=True)
     path = project / f"{sid}.jsonl"
-    # a real transcript opens with entries that carry no cwd
+    # a real transcript opens with entries that carry no cwd; the unparsable line must not end the search for one
     body = [{"type": "mode"}, {"type": "agent-setting"}, {"type": "user", "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z", "text": text}]
     path.write_text("not json\n" + "".join(json.dumps(e) + "\n" for e in body + entries))
     os.utime(path, (mtime, mtime))
@@ -89,7 +89,31 @@ def test_a_session_resumes_from_the_project_it_was_launched_in():
         assert found[0]["cwd"] == str(elsewhere)
 
 
+def test_a_session_with_several_transcripts_is_judged_by_its_newest_copy():
+    with tempfile.TemporaryDirectory() as tmp:
+        config = make_config(tmp)
+        turn_end = {"type": "system", "subtype": "turn_duration"}
+        clean_exit = [turn_end, {"type": "last-prompt"}, {"type": "cost-state"}]
+        wt, wt_folder = "/repo/.claude/worktrees/wt", "-repo--claude-worktrees-wt"
+        # started in a worktree, then resumed from the root, which wrote a second copy in the root's project folder
+        write_session(config, "resumed-from-root", [turn_end], BOOT - 7200, cwd=wt, folder=wt_folder)
+        write_session(config, "resumed-from-root", [turn_end] * 2, BOOT - 600, prompts=0, cwd=wt, folder="-repo")
+        write_session(config, "exited-from-root", [turn_end], BOOT - 7200, cwd=wt, folder=wt_folder)
+        write_session(config, "exited-from-root", clean_exit, BOOT - 3600, prompts=0, cwd=wt, folder="-repo")
+        write_session(config, "continued-in-worktree", [turn_end], BOOT - 1800, cwd=wt, folder=wt_folder)
+        write_session(config, "continued-in-worktree", clean_exit, BOOT - 7200, prompts=0, cwd=wt, folder="-repo")
+        write_session(config, "restored-then-closed", [turn_end], BOOT - 3600, cwd=wt, folder=wt_folder)
+        write_session(config, "restored-then-closed", clean_exit, BOOT + 600, prompts=0, cwd=wt, folder="-repo")
+
+        found = find_sessions(config, boot_time=BOOT, days=14)
+
+        assert [(s["session_id"], s["idle_hours_before_boot"]) for s in found] == [
+            ("continued-in-worktree", 0.5), ("resumed-from-root", 0.2)]
+        assert all(s["command"] == f"cd /repo && claude --resume {s['session_id']}" for s in found)
+
+
 if __name__ == "__main__":
     test_only_killed_user_sessions_are_reported()
     test_a_session_resumes_from_the_project_it_was_launched_in()
+    test_a_session_with_several_transcripts_is_judged_by_its_newest_copy()
     print("ok")
