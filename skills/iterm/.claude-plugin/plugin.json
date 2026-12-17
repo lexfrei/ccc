@@ -1,6 +1,6 @@
 {
   "name": "iterm",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Manage independent Claude Code sessions in iTerm2: restore sessions killed by an unplanned shutdown and launch new top-level sessions in named worktrees with explicit models and task briefs",
   "author": {
     "name": "Aleksei Sviridkin",
