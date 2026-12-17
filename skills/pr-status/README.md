@@ -17,7 +17,7 @@ Requirements: the [GitHub CLI](https://cli.github.com/) (`gh`), authenticated fo
 
 Invoke with `/pr-status:pr-status`, or ask for an overview of your open PRs, what is still hanging, or the state of several named PRs.
 
-Scope is chosen from the request: `--repo OWNER/REPO` and `--org OWNER` (both repeatable) list the author's open PRs, positional refs (`OWNER/REPO#N`, a PR URL, or a bare `N` with a single `--repo`) name PRs directly, and with no scope the current repository is scanned. Drafts are skipped unless `--include-drafts` is passed or the PR is named explicitly; `--exclude REF` drops PRs; `--author` defaults to `@me`; `--format json` prints the data instead of a markdown table.
+Scope is chosen from the request: `--repo OWNER/REPO` and `--org OWNER` (both repeatable) list open PRs, positional refs (`OWNER/REPO#N`, a PR URL, or a bare `N` with a single `--repo`) name PRs directly, and with no scope the current repository is scanned. Drafts are skipped unless `--include-drafts` is passed or the PR is named explicitly; `--exclude REF` drops PRs; only your own PRs are listed unless `--search='QUERY'` (GitHub search syntax, for example `-author:app/renovate` or `author:a OR author:b`) or `--author LOGIN` says otherwise, and `--exclude-team ORG/TEAM` leaves out the members of a team, an extension of this script rather than a gh qualifier; `--format json` prints the data instead of a markdown table.
 
 Each row reports:
 

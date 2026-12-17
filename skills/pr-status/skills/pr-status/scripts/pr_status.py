@@ -32,6 +32,7 @@ REVIEW_EMOJI = {"n/a": "➖", "ok": "✅", "not ok": "❌", "comment": "💬"}
 IMPLIED_DECISION = {"ok": "APPROVED", "not ok": "CHANGES_REQUESTED", "comment": "REVIEW_REQUIRED", "n/a": "REVIEW_REQUIRED"}
 
 PAGE_SIZE = 100
+DISCOVERY_LIMIT = 300
 PR_FIELDS = ("number title url isDraft state createdAt baseRefName headRefOid mergeable mergeStateStatus reviewDecision"
              " author { login __typename } repository { defaultBranchRef { name } }"
              # only the first 10 open PRs from the base branch, those into other repositories too; page if they crowd it
@@ -224,7 +225,7 @@ def summarize(pr, now):
         "human_review_bodies": human_review_bodies, "open_comments": open_comments,
         "changes_requested": changes_requested, "bot_paused": paused_at > resumed_at,
         "waiting_days": waiting_days, "waiting_since": kind, "since": since[:10],
-        "approval": approval, "review": review, "conflict": conflict,
+        "author": me, "approval": approval, "review": review, "conflict": conflict,
         "ci_failing": ci_failing, "ci_pending": ci_pending, "ci_total": len(newest),
         "base": pr["baseRefName"], "stacked_on": stacked_on, "parent": parent,
         "stack": stack.get("number"), "stack_position": entry.get("position"), "stack_size": stack.get("size"),
@@ -258,26 +259,65 @@ def gh(*args):
     env = dict(os.environ, GH_HOST=gh_host())
     r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
     if r.returncode != 0:
-        raise RuntimeError(r.stderr.strip() or f"gh {' '.join(args)} failed")
+        detail = r.stderr.strip() or f"gh {' '.join(args)} failed"
+        try:
+            # a REST error keeps its reason in the JSON body, not on stderr
+            detail += "".join(f": {e['message']}" for e in json.loads(r.stdout)["errors"] if e["message"] not in detail)
+        except (ValueError, KeyError, TypeError):
+            pass
+        raise RuntimeError(detail)
     return r.stdout
 
 
-def discover(repos, orgs, author, drafts):
+def team_members(team):
+    org, slug = team.split("/", 1)
+    try:
+        return gh("api", "--paginate", f"orgs/{org}/teams/{slug}/members", "--jq", ".[].login").split()
+    except RuntimeError as e:
+        raise RuntimeError(f"--exclude-team {team}: {e}") from None
+
+
+def grouped(query):
+    """`query` in parentheses when it has operators or parentheses of its own, which AND would otherwise split.
+
+    Only then: a server without GitHub's advanced issue search reads parentheses as words and finds nothing.
+    """
+    return f"( {query} )" if re.search(r"(?:^|\s)(?:OR|AND|NOT)(?:\s|$)|\(", query) else query
+
+
+def search_page(q, page):
+    # the REST search allows 30 calls a minute per user, shared with every other client of that user
+    for wait in (60, 60, 0):
+        try:
+            return json.loads(gh("api", "--method", "GET", "search/issues", "--raw-field", f"q={q}",
+                                 "--raw-field", "advanced_search=true", "--raw-field", "sort=created",
+                                 "--raw-field", f"per_page={PAGE_SIZE}", "--raw-field", f"page={page}"))
+        except RuntimeError as e:
+            if not wait or "rate limit" not in str(e).lower():
+                raise
+            print(f"warning: GitHub's search rate limit is spent; retrying in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+
+
+def discover(scopes, query, drafts):
+    """Open PRs matching `query`, GitHub search syntax, in each scope (`repo:O/R` or `user:O`), the newest first."""
     found = []
-    for repo in repos:
-        listed = json.loads(gh("pr", "list", "--repo", repo, "--author", author, "--state", "open",
-                               "--limit", "300", "--json", "number,isDraft"))
-        if not listed:
-            # with --author, gh lists through search, which returns nothing for a repository that does not exist
-            gh("repo", "view", repo, "--json", "name")
-        for p in listed:
-            if drafts or not p["isDraft"]:
-                found.append((repo, p["number"]))
-    for org in orgs:
-        for p in json.loads(gh("search", "prs", "--owner", org, "--author", author, "--state", "open",
-                               "--limit", "300", "--json", "repository,number,isDraft")):
-            if drafts or not p["isDraft"]:
-                found.append((p["repository"]["nameWithOwner"], p["number"]))
+    for scope in scopes:
+        # the REST search takes the query word for word; gh search prs would quote words again, gh pr list rank them
+        q = " ".join(filter(None, [grouped(query), scope, "is:pr is:open", "" if drafts else "draft:false"]))
+        items, incomplete = [], False
+        while True:
+            page = search_page(q, len(items) // PAGE_SIZE + 1)
+            items += page["items"]
+            incomplete = incomplete or page.get("incomplete_results")
+            if len(page["items"]) < PAGE_SIZE or len(items) >= DISCOVERY_LIMIT:
+                break
+        if incomplete:
+            print(f"warning: the search for {scope} timed out; GitHub returned only part of it", file=sys.stderr)
+        if page["total_count"] > len(items):
+            print(f"warning: {page['total_count']} open PRs match {scope}; only the newest {len(items)} are listed",
+                  file=sys.stderr)
+        found += [(item["repository_url"].split("/repos/", 1)[1], item["number"]) for item in items]
     return found
 
 
@@ -409,7 +449,9 @@ def stack_order(rows):
 def render(rows):
     parents = {_parent_key(repo, s) for repo, s in rows}
     stacked = any(in_stack(s) for _, s in rows if "error" not in s)
-    header = ["PR", "Title", *(["Stack"] if stacked else []), "Waiting", "Rev", "CI", "Conflict", "Unanswered", "Notes"]
+    several = len({s["author"] for _, s in rows if "error" not in s}) > 1
+    header = ["PR", "Title", *(["Author"] if several else []), *(["Stack"] if stacked else []),
+              "Waiting", "Rev", "CI", "Conflict", "Unanswered", "Notes"]
     lines = [_row(*header), _row(*["---"] * len(header))]
     for repo, s in rows:
         if "error" in s:
@@ -419,7 +461,8 @@ def render(rows):
         conflict = {True: "yes", False: "no", None: "unknown"}[s["conflict"]] if s["state"] == "OPEN" else "—"
         below = (repo.lower(), s["number"]) in parents
         stack = [cell_stack(s, below)] if stacked else []
-        lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], *stack, waiting, cell_review(s),
+        author = [s["author"]] if several else []
+        lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], *author, *stack, waiting, cell_review(s),
                           cell_ci(s), conflict, cell_unanswered(s), cell_notes(s, below)))
     return "\n".join(lines)
 
@@ -429,7 +472,10 @@ def main():
     ap.add_argument("prs", nargs="*", help="PR refs: owner/repo#N, URL, or N with a single --repo")
     ap.add_argument("--repo", action="append", default=[], help="owner/repo to scan (repeatable)")
     ap.add_argument("--org", action="append", default=[], help="owner whose repos to scan (repeatable)")
-    ap.add_argument("--author", default="@me")
+    ap.add_argument("--author", help="PR author to scan for, short for --search author:LOGIN; default @me")
+    ap.add_argument("--search", help="GitHub search qualifiers for --repo/--org scans; replaces the default author")
+    ap.add_argument("--exclude-team", action="append", default=[], metavar="ORG/TEAM",
+                    help="drop PRs by the team's members from scans (repeatable)")
     ap.add_argument("--include-drafts", action="store_true", help="include drafts found by --repo/--org")
     ap.add_argument("--exclude", action="append", default=[], help="PR refs to drop (repeatable)")
     ap.add_argument("--format", choices=("markdown", "json"), default="markdown")
@@ -441,12 +487,24 @@ def main():
         drop = {(r.lower(), n) for r, n in (parse_ref(r, single) for r in a.exclude)}
     except ValueError as e:
         ap.error(str(e))
+    for team in a.exclude_team:
+        if not re.fullmatch(r"[^/\s]+/[^/\s]+", team):
+            ap.error(f"--exclude-team takes ORG/TEAM, not {team}")
+    search = a.search.strip() if a.search is not None else "" if a.author else "author:@me"
+
+    def query():
+        terms = [f"author:{a.author}"] if a.author else []
+        terms += [f"-author:{login}" for team in a.exclude_team for login in team_members(team)]
+        # AND binds tighter than OR, so a search with OR joined to more terms keeps its own group
+        return " ".join(filter(None, [grouped(search) if terms else search, *terms]))
+
     try:
         if a.repo and not a.prs or a.org:
-            targets += discover(a.repo if not a.prs else [], a.org, a.author, a.include_drafts)
+            scopes = [f"repo:{r}" for r in (a.repo if not a.prs else [])] + [f"user:{o}" for o in a.org]
+            targets += discover(scopes, query(), a.include_drafts)
         if not (a.prs or a.repo or a.org):
             repo = json.loads(gh("repo", "view", "--json", "nameWithOwner"))["nameWithOwner"]
-            targets = discover([repo], [], a.author, a.include_drafts)
+            targets = discover([f"repo:{repo}"], query(), a.include_drafts)
     except (RuntimeError, ValueError, KeyError) as e:
         ap.exit(1, f"{ap.prog}: error: {e}\n")
     # GitHub names are case-insensitive; search returns the canonical case, --repo and --exclude what was typed
