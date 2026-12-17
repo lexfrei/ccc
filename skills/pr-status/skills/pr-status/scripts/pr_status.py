@@ -389,15 +389,20 @@ def in_stack(s):
     return bool(s.get("stack") or s.get("parent"))
 
 
-def cell_stack(s, below=False):
+def cell_stack(repo, s, listed, below=False):
     """`below`: a listed PR sits on this one, which makes it the bottom of a manual stack."""
-    on = f"on #{s['parent']}" if s["parent"] else f"on {s['base']}"
-    if s["stack"]:
-        return f"stack {s['stack']}, {s['stack_position']} of {s['stack_size']}, {on}"
-    return on if s["parent"] or below else "—"
+    if not (in_stack(s) or below):
+        return "—"
+    (_, kind, number), _ = _stack_group(repo, s, listed)
+    # built from the PR's own URL, so the link stays on the server and repository name the PR came from
+    server_repo = s["url"].rsplit("/pull/", 1)[0]
+    # a native stack number is not a PR, so only a manual stack's PR gets the `#`
+    if kind == "stack":
+        return f"[{number}]({server_repo}/stack/{number})"
+    return f"[#{number}]({server_repo}/pull/{number})"
 
 
-def cell_notes(s, below=False):
+def cell_notes(s):
     notes = []
     if s["state"] != "OPEN":
         notes.append(s["state"].lower())
@@ -405,7 +410,7 @@ def cell_notes(s, below=False):
         notes.append("draft")
     if s["decision"] and s["decision"] != IMPLIED_DECISION[s["review"]]:
         notes.append(s["decision"])
-    if s["stacked_on"] and not in_stack(s) and not below:
+    if s["stacked_on"] and not s["parent"]:
         notes.append(f"base {s['stacked_on']}")
     if s["requested"]:
         shown = s["requested"][:3]
@@ -424,30 +429,38 @@ def _parent_key(repo, s):
     return repo.lower(), s.get("parent")
 
 
+def _listed(rows):
+    return {(repo.lower(), s["number"]): s for repo, s in rows if "error" not in s}
+
+
+def _stack_group(repo, s, listed):
+    """The stack a row belongs to and its height in it from the trunk up, found by walking down through listed rows."""
+    chain = [s]
+    while not chain[-1].get("stack"):
+        below = listed.get(_parent_key(repo, chain[-1]))
+        if below is None or any(below is c for c in chain):
+            break
+        chain.append(below)
+    bottom = chain[-1]
+    if bottom.get("stack"):
+        return (repo.lower(), "stack", bottom["stack"]), bottom["stack_position"] + len(chain) - 1
+    # a parent left at the bottom of the walk is an open PR outside the table: the stack is named after it
+    return (repo.lower(), "pr", bottom["parent"] or bottom["number"]), len(chain) - 1
+
+
 def stack_order(rows):
     """`rows` with each stack kept together where its first row stands, from the trunk up."""
-    listed = {(repo.lower(), s["number"]): s for repo, s in rows if "error" not in s}
+    listed = _listed(rows)
     groups = {}
     for i, (repo, s) in enumerate(rows):
-        chain = [s]
-        while "error" not in s and not chain[-1].get("stack"):
-            below = listed.get(_parent_key(repo, chain[-1]))
-            if below is None or any(below is c for c in chain):
-                break
-            chain.append(below)
-        bottom = chain[-1]
-        if "error" in s:
-            key, height = i, 0
-        elif bottom.get("stack"):
-            key, height = (repo.lower(), "stack", bottom["stack"]), bottom["stack_position"] + len(chain) - 1
-        else:
-            key, height = (repo.lower(), "pr", bottom["number"]), len(chain) - 1
+        key, height = (i, 0) if "error" in s else _stack_group(repo, s, listed)
         groups.setdefault(key, []).append((height, repo, s))
     return [(repo, s) for members in groups.values() for _, repo, s in sorted(members, key=lambda m: m[0])]
 
 
 def render(rows):
     parents = {_parent_key(repo, s) for repo, s in rows}
+    listed = _listed(rows)
     stacked = any(in_stack(s) for _, s in rows if "error" not in s)
     several = len({s["author"] for _, s in rows if "error" not in s}) > 1
     header = ["PR", "Title", *(["Author"] if several else []), *(["Stack"] if stacked else []),
@@ -460,10 +473,10 @@ def render(rows):
         waiting = f"{s['waiting_days']}d since {s['waiting_since']} {s['since']}"
         conflict = {True: "yes", False: "no", None: "unknown"}[s["conflict"]] if s["state"] == "OPEN" else "—"
         below = (repo.lower(), s["number"]) in parents
-        stack = [cell_stack(s, below)] if stacked else []
+        stack = [cell_stack(repo, s, listed, below)] if stacked else []
         author = [s["author"]] if several else []
         lines.append(_row(f"[{repo}#{s['number']}]({s['url']})", s["title"], *author, *stack, waiting, cell_review(s),
-                          cell_ci(s), conflict, cell_unanswered(s), cell_notes(s, below)))
+                          cell_ci(s), conflict, cell_unanswered(s), cell_notes(s)))
     return "\n".join(lines)
 
 
