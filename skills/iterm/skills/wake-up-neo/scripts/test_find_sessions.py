@@ -15,7 +15,7 @@ def write_session(config, sid, entries, mtime, prompts=1, cwd="/repo", text="", 
     project = config / "projects" / folder
     project.mkdir(parents=True, exist_ok=True)
     path = project / f"{sid}.jsonl"
-    # a real transcript opens with entries that carry no cwd
+    # a real transcript opens with entries that carry no cwd; the unparsable line must not end the search for one
     body = [{"type": "mode"}, {"type": "agent-setting"}, {"type": "user", "cwd": cwd, "timestamp": "2026-01-01T00:00:00Z", "text": text}]
     path.write_text("not json\n" + "".join(json.dumps(e) + "\n" for e in body + entries))
     os.utime(path, (mtime, mtime))
