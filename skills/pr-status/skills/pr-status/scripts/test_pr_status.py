@@ -793,36 +793,51 @@ def head_of(*numbers, elsewhere=()):
     return {"associatedPullRequests": {"nodes": nodes + [{"number": n, "isCrossRepository": False} for n in numbers]}}
 
 
-def stacked(number, position, size, stack=50, base="main", parent=None):
+def stacked(number, position, size, stack=50, base="main", parent=None, **over):
     return node(number=number, baseRefName=base, baseRef=head_of(parent) if parent else head_of(),
-                stack={"number": stack, "size": size}, stackEntry={"position": position})
+                stack={"number": stack, "size": size}, stackEntry={"position": position}, **over)
+
+
+def native(number, server="https://github.com"):
+    return f"[{number}]({server}/o/r/stack/{number})"
+
+
+def manual(number):
+    return f"[#{number}](https://github.com/o/r/pull/{number})"
 
 
 class Stacks(unittest.TestCase):
+    def stack_cells(self, *nodes):
+        header, _, *lines = pr_status.render([("o/r", pr_status.summarize(n, NOW)) for n in nodes]).splitlines()
+        column = header.split(" | ").index("Stack")
+        return [line.split(" | ")[column] for line in lines]
+
     def test_base_other_than_the_default_branch_is_noted(self):
         self.assertEqual(pr_status.summarize(node(baseRefName="feat/parent"), NOW)["stacked_on"], "feat/parent")
         self.assertIsNone(pr_status.summarize(node(), NOW)["stacked_on"])
 
-    def test_a_native_stack_names_its_number_position_and_parent(self):
+    def test_a_native_stack_keeps_its_number_position_and_parent_in_the_data(self):
         s = pr_status.summarize(stacked(5600, 4, 4, stack=5601, base="feat/a", parent=5594), NOW)
         self.assertEqual((s["stack"], s["stack_position"], s["stack_size"], s["parent"]), (5601, 4, 4, 5594))
-        self.assertEqual(pr_status.cell_stack(s), "stack 5601, 4 of 4, on #5594")
 
-    def test_the_lowest_open_pr_of_a_native_stack_sits_on_its_base_branch(self):
-        s = pr_status.summarize(stacked(5594, 3, 4, stack=5601), NOW)
-        self.assertEqual(pr_status.cell_stack(s), "stack 5601, 3 of 4, on main")
+    def test_every_row_of_a_native_stack_shows_only_its_number(self):
+        self.assertEqual(self.stack_cells(stacked(5594, 3, 4, stack=5601),
+                                          stacked(5600, 4, 4, stack=5601, base="feat/a", parent=5594)), [native(5601)] * 2)
 
     def test_a_pr_on_the_branch_of_another_open_pr_is_a_manual_stack(self):
         s = pr_status.summarize(node(baseRefName="feat/a", baseRef=head_of(12)), NOW)
         self.assertEqual((s["stack"], s["parent"]), (None, 12))
-        self.assertEqual(pr_status.cell_stack(s), "on #12")
+        self.assertEqual(self.stack_cells(node(baseRefName="feat/a", baseRef=head_of(12))), [manual(12)])
         self.assertNotIn("base", pr_status.cell_notes(s))
 
     def test_a_base_branch_without_an_open_pr_is_not_a_stack(self):
         s = pr_status.summarize(node(baseRefName="release-1.2", baseRef=head_of()), NOW)
         self.assertIsNone(s["parent"])
-        self.assertEqual(pr_status.cell_stack(s), "—")
+        self.assertEqual(self.stack_cells(node(baseRefName="release-1.2", baseRef=head_of()), stacked(8, 1, 2)), ["—", native(50)])
         self.assertIn("base release-1.2", pr_status.cell_notes(s))
+
+    def test_a_native_stack_on_a_branch_without_an_open_pr_keeps_its_base_in_notes(self):
+        self.assertIn("base release-1.2", pr_status.cell_notes(pr_status.summarize(stacked(8, 1, 2, base="release-1.2"), NOW)))
 
     def test_an_open_pr_into_another_repository_is_not_a_parent(self):
         s = pr_status.summarize(node(baseRefName="release-1.2", baseRef=head_of(elsewhere=[5])), NOW)
@@ -844,19 +859,37 @@ class Stacks(unittest.TestCase):
         self.assertEqual({line.count(" | ") for line in lines}, {8})
         self.assertIn("| — |", lines[2])
 
-    def test_the_bottom_of_a_manual_stack_shows_its_base_once_a_pr_above_it_is_listed(self):
-        bottom = pr_status.summarize(node(number=1), NOW)
-        top = pr_status.summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
-        table = pr_status.render([("o/r", bottom), ("o/r", top)])
-        self.assertIn("| on main |", table.splitlines()[2])
-        self.assertNotIn("on main", pr_status.render([("o/r", bottom)]))
+    def test_every_row_of_a_manual_stack_shows_its_lowest_pr_once_a_pr_above_it_is_listed(self):
+        self.assertEqual(self.stack_cells(node(number=1), node(number=2, baseRefName="feat/a", baseRef=head_of(1)),
+                                          node(number=3, baseRefName="feat/b", baseRef=head_of(2))), [manual(1)] * 3)
+        self.assertNotIn("Stack", pr_status.render([("o/r", pr_status.summarize(node(number=1), NOW))]))
 
-    def test_the_base_of_a_manual_stack_on_another_branch_is_not_repeated_in_notes(self):
+    def test_a_manual_stack_on_an_open_pr_outside_the_table_shows_that_pr(self):
+        self.assertEqual(self.stack_cells(node(number=2, baseRefName="feat/a", baseRef=head_of(1)),
+                                          node(number=3, baseRefName="feat/b", baseRef=head_of(2))), [manual(1)] * 2)
+
+    def test_a_manual_pr_on_top_of_a_native_stack_shows_the_native_number(self):
+        self.assertEqual(self.stack_cells(stacked(14, 1, 2), stacked(11, 2, 2, parent=14, base="feat/a"),
+                                          node(number=10, baseRefName="feat/b", baseRef=head_of(11))), [native(50)] * 3)
+
+    def test_a_native_stack_on_a_listed_plain_pr_leaves_that_pr_a_label_of_its_own(self):
+        self.assertEqual(self.stack_cells(node(number=5), stacked(8, 1, 1, base="feat/a", parent=5)), [manual(5), native(50)])
+
+    def test_the_stack_link_points_at_the_server_the_pr_lives_on(self):
+        self.assertEqual(self.stack_cells(stacked(8, 1, 2, url="https://ghe.example.com/o/r/pull/8")),
+                         [native(50, server="https://ghe.example.com")])
+        self.assertEqual(self.stack_cells(node(number=1, url="https://ghe.example.com/o/r/pull/1"),
+                                          node(number=2, baseRefName="feat/a", baseRef=head_of(1),
+                                               url="https://ghe.example.com/o/r/pull/2")),
+                         ["[#1](https://ghe.example.com/o/r/pull/1)"] * 2)
+
+    def test_the_bottom_of_a_manual_stack_on_another_branch_keeps_its_base_in_notes(self):
         bottom = pr_status.summarize(node(number=1, baseRefName="release-1.2", baseRef=head_of()), NOW)
         top = pr_status.summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
-        row = pr_status.render([("o/r", bottom), ("o/r", top)]).splitlines()[2]
-        self.assertIn("| on release-1.2 |", row)
-        self.assertNotIn("base release-1.2", row)
+        _, _, bottom_row, top_row = pr_status.render([("o/r", bottom), ("o/r", top)]).splitlines()
+        self.assertIn(f"| {manual(1)} |", bottom_row)
+        self.assertIn("base release-1.2", bottom_row)
+        self.assertNotIn("base", top_row)
 
 
 class Order(unittest.TestCase):
@@ -875,6 +908,17 @@ class Order(unittest.TestCase):
     def test_a_manual_pr_on_top_of_a_native_stack_comes_after_its_top(self):
         self.assertEqual(self.numbers(node(number=10, baseRefName="feat/b", baseRef=head_of(11)),
                                       stacked(11, 2, 2, parent=14, base="feat/a"), stacked(14, 1, 2)), [14, 11, 10])
+
+    def test_prs_on_the_same_open_pr_outside_the_table_stay_together(self):
+        self.assertEqual(self.numbers(node(number=5, baseRefName="feat/a", baseRef=head_of(1)), node(number=6),
+                                      node(number=7, baseRefName="feat/a", baseRef=head_of(1))), [5, 7, 6])
+
+    def test_a_manual_stack_missing_a_middle_pr_is_two_groups_named_after_their_lowest_prs(self):
+        rows = [("o/r", pr_status.summarize(n, NOW)) for n in (
+            node(number=30), node(number=31, baseRefName="a", baseRef=head_of(30)), node(number=40),
+            node(number=33, baseRefName="c", baseRef=head_of(32)))]
+        table = pr_status.render(pr_status.stack_order(rows)).splitlines()[2:]
+        self.assertEqual([line.split(" | ")[2] for line in table], [manual(30), manual(30), "—", manual(32)])
 
     def test_a_stack_with_a_member_missing_from_the_table_stays_together(self):
         self.assertEqual(self.numbers(stacked(30, 1, 3), node(number=31), stacked(33, 3, 3, parent=32, base="feat/b")),
