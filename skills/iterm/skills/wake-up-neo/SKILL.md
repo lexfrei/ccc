@@ -14,7 +14,7 @@ Requirements: macOS, iTerm2 with the Python API enabled (Settings â†’ General â†
 python3 scripts/find_sessions.py
 ```
 
-The script prints a JSON array. A session is listed when its transcript was last written before the current boot, the user typed into it, no running process owns it now, and it either lacks a normal-exit marker or received one within five minutes before boot. Shutdown can write the same markers as a normal exit, so the second group is reported with `ambiguous_clean_exit: true` instead of being dropped. Sessions that are already resumed drop out, so a second run after a partial restore lists only what is still missing. Teammates of a lead session are never listed; the lead decides whether to respawn them.
+The script prints a JSON array. A session is listed when its transcript was last written before the current boot, the user typed into it, no running process owns it now, and it either lacks a normal-exit marker or received one within five minutes before boot. Shutdown can write the same markers as a normal exit, so the second group is reported with `ambiguous_clean_exit: true` instead of being dropped. Sessions that are already resumed drop out, so a second run after a partial restore lists only what is still missing. A session whose transcript exists in more than one project folder, as when a worktree session was resumed from the repository root, is listed once and judged by its newest copy. Teammates of a lead session are never listed; the lead decides whether to respawn them.
 
 `--days N` widens or narrows how far before the boot to look (default 14).
 

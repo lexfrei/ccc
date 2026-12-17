@@ -91,13 +91,19 @@ def find_sessions(config, boot_time, days):
         except ValueError:
             continue
 
-    found = []
+    copies = collections.defaultdict(list)
     for path in (config / "projects").glob("*/*.jsonl"):
-        sid = path.stem
+        copies[path.stem].append(path)
+
+    found = []
+    for sid, paths in copies.items():
+        if sid in live or not prompts[sid]:
+            continue
+        # the copy written last shows whether the session was running at shutdown
+        # resume from the root can load an older copy than this one; resuming from the directory this copy was written in would load it
+        path = max(paths, key=lambda copy: copy.stat().st_mtime)
         mtime = path.stat().st_mtime
         if not boot_time - days * 86400 <= mtime < boot_time:
-            continue
-        if sid in live or not prompts[sid]:
             continue
         entries = read_tail(path)
         if not entries:
