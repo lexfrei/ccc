@@ -15,7 +15,7 @@
     },
     {
       "name": "pr-status",
-      "description": "Status table of open GitHub pull requests across repositories, organizations, or an explicit list: unanswered review items, red or pending CI, merge conflicts, days waiting for review, stale approvals, stacked bases, and requested reviewers",
+      "description": "Status table of open GitHub pull requests across repositories, organizations, or an explicit list, for authors chosen with GitHub search syntax: unanswered review items, human review state, red or pending CI, merge conflicts, days waiting for review, stale approvals, stacks in stack order, and requested reviewers",
       "source": "./skills/pr-status",
       "category": "productivity"
     },
