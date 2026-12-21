@@ -124,11 +124,11 @@
       "category": "quality"
     },
     {
-      "name": "macro-claude",
+      "name": "mx-console-status",
       "description": "Session status hooks for macro-claude macropad plugin — writes per-session JSON files that the Logi Plugin Service plugin reads to display live state on MX Creative Console keys",
-      "source": "./hooks/macro-claude",
+      "source": "./hooks/mx-console-status",
       "category": "productivity",
-      "homepage": "https://github.com/lexfrei/macro-claude"
+      "homepage": "https://github.com/lexfrei/mx-console-status"
     },
     {
       "name": "worksync",
@@ -223,6 +223,7 @@
     "templ-weaver": "become",
     "task-orchestrator": null,
     "taguchi": "doe",
-    "wake-up-neo": "iterm"
+    "wake-up-neo": "iterm",
+    "macro-claude": "mx-console-status"
   }
 }
