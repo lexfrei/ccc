@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runnable check for lint-go.sh. Needs go and golangci-lint. Run: python3 test_lint_go.py"""
+"""Runnable check for lint-go.sh. Needs go 1.25+ and golangci-lint v2. Run: python3 test_lint_go.py"""
 
 import fcntl
 import json
