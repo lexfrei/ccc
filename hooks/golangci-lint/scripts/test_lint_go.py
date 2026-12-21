@@ -279,6 +279,9 @@ def test_dot_segments_in_file_path_are_not_a_skipped_name():
         path.write_text(DIRTY.replace("package m", "package c"))
         context = run_hook(f"{path.parent}/./{path.name}", tmpdir)
         assert "c/x.go:5" in context, repr(context)
+        (path.parent / "p").mkdir()
+        context = run_hook(f"{path.parent}/p/../{path.name}", tmpdir)
+        assert "c/x.go:5" in context, repr(context)
 
 
 def test_module_missing_from_go_work_is_linted_on_its_own():
@@ -291,6 +294,39 @@ def test_module_missing_from_go_work_is_linted_on_its_own():
         (root / "go.work").write_text("go 1.22\n\nuse ./a\n")
         context = run_hook(path, tmpdir)
         assert "tools/m.go:5" in context, repr(context)
+
+
+def test_symlink_into_another_module_is_judged_on_its_resolved_path():
+    # go's InDir falls back to the resolved path; the "T" above the repo must not match "ignore T".
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
+        top = Path(os.path.realpath(tmp)) / "T"
+        top.mkdir()
+        tools = make_module(top, CLEAN).parent / "tools"
+        tools.mkdir()
+        (tools / "go.mod").write_text("module example.com/tools\n\ngo 1.25\n\nignore T\n")
+        (tools / "x.go").write_text(DIRTY.replace("package m", "package tools"))
+        (tools.parent / "tl").symlink_to(tools)
+        context = run_hook(tools.parent / "tl" / "x.go", tmpdir)
+        assert "x.go:5" in context and "govet" in context, repr(context)
+        # The resolved path also decides the ignore paths of the module the symlink enters.
+        (tools / "go.mod").write_text("module example.com/tools\n\ngo 1.25\n\nignore ./gen\n")
+        (tools / "gen").mkdir()
+        (tools / "gen" / "x.go").write_text(DIRTY.replace("package m", "package gen"))
+        (tools.parent / "g").symlink_to(tools / "gen")
+        context = run_hook(tools.parent / "g" / "x.go", tmpdir)
+        assert context == "", repr(context)
+
+
+def test_dot_segments_are_cleaned_before_the_name_check():
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
+        path = make_module(os.path.realpath(tmp), CLEAN).parent / "_c" / "x.go"
+        path.parent.mkdir()
+        path.write_text(DIRTY.replace("package m", "package c"))
+        context = run_hook(f"{path.parent}/./{path.name}", tmpdir)
+        assert context == "", repr(context)
+        (path.parent / "p").mkdir()
+        context = run_hook(f"{path.parent}/p/../{path.name}", tmpdir)
+        assert context == "", repr(context)
 
 
 if __name__ == "__main__":
