@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]
@@ -16,7 +16,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]
@@ -50,7 +50,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]
@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]
@@ -72,7 +72,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]
@@ -83,7 +83,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-monitor.sh\"",
             "timeout": 5
           }
         ]

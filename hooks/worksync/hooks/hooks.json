@@ -7,7 +7,7 @@
           {
             "type": "command",
             "if": "Bash(gh *)",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/worksync-gh.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/worksync-gh.sh\"",
             "timeout": 5
           }
         ]

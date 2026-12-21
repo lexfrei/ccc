@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/scripts/lint-go.sh",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/lint-go.sh\"",
             "timeout": 30
           }
         ]

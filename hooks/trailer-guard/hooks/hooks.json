@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/trailer_guard.py",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/trailer_guard.py\"",
             "timeout": 15,
             "statusMessage": "trailer-guard: checking trailers before publishing"
           }
@@ -19,7 +19,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 ${CLAUDE_PLUGIN_ROOT}/scripts/trailer_guard.py",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/trailer_guard.py\"",
             "timeout": 15,
             "statusMessage": "trailer-guard: checking commit trailers"
           }
