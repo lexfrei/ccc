@@ -23,17 +23,20 @@ MODDIR=$ROOT
 [[ -f "$MOD" ]] && MODDIR=$(dirname "$MOD")
 
 # A literal directory bypasses the skip rules go applies to the root of "./<dir>/...",
-# so apply them here, ported from MatchDirs and IgnorePatterns in cmd/go/internal/search:
-# skip a directory named testdata or starting with "." or "_" (not "." or "..", and never
-# the module or git root), and one that a go.mod ignore path covers once both are
-# normalized to "/p/" ("./p" is a prefix of its path in the module, any other p may occur
-# anywhere in it). go judges a pattern root by the name file_path gives it, symlinks
-# included, when that path lies under the toplevel.
-NAMED=$DIR
-[[ $FILE == "$ROOT"/* ]] && NAMED=${FILE%/*}
-REL=${NAMED#"$MODDIR"}
+# so apply them here, ported from MatchDirs, InDir and IgnorePatterns in
+# cmd/go/internal/search: skip a directory named testdata or starting with "." or "_"
+# (never the module or git root), and one that a go.mod ignore path covers once both
+# are normalized to "/p/" ("./p" is a prefix of its path in the module, any other p may
+# occur anywhere in it). go judges a pattern root by the name file_path gives it,
+# cleaned of "." and "..", symlinks included, when that path lies under the toplevel;
+# bash's logical cd cleans by text the same way.
+NAMED=$(cd -L "${FILE%/*}" 2>/dev/null && pwd -L)
+[[ $NAMED == "$ROOT" || $NAMED == "$ROOT"/* ]] || NAMED=$DIR
+# InDir: the path in the module as named, else as resolved ($DIR is always inside it)
+REL=${DIR#"$MODDIR"}
+[[ $NAMED == "$MODDIR" || $NAMED == "$MODDIR"/* ]] && REL=${NAMED#"$MODDIR"}
 BASE=${NAMED##*/}
-[[ -n "$REL" && $NAMED != "$ROOT" && $BASE != . && $BASE != .. && ( $BASE == testdata || $BASE == [._]* ) ]] && exit 0
+[[ -n "$REL" && $NAMED != "$ROOT" && ( $BASE == testdata || $BASE == [._]* ) ]] && exit 0
 if [[ -f "$MOD" ]]; then
   IN=${REL:-/.}/
   while IFS= read -r IGN; do
@@ -43,6 +46,14 @@ if [[ -f "$MOD" ]]; then
     [[ $IGN == ./* && $IN == "$PAT"* ]] && exit 0
     [[ $IGN != ./* && $IN == *"$PAT"* ]] && exit 0
   done < <(cd "$MODDIR" && go mod edit -json 2>/dev/null | jq -r '.Ignore[]?.Path')
+fi
+
+# A module that go.work does not use cannot load in workspace mode; lint it on its
+# own. go list -m prints the directory of every module the workspace uses.
+if [[ $WORK == /* && -f $WORK && -f $MOD ]] && USED=$(cd "$DIR" && go list -m -f '{{.Dir}}' 2>/dev/null) &&
+  ! grep -qxF "$MODDIR" <<<"$USED"; then
+  WORK=""
+  export GOWORK=off
 fi
 
 # Run from the toplevel unless the module or workspace sits below it and cannot
