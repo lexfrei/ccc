@@ -45,6 +45,14 @@ if [[ -f "$MOD" ]]; then
   done < <(cd "$MODDIR" && go mod edit -json 2>/dev/null | jq -r '.Ignore[]?.Path')
 fi
 
+# A module that go.work does not use cannot load in workspace mode; lint it on its
+# own. go list -m prints the directory of every module the workspace uses.
+if [[ $WORK == /* && -f $WORK && -f $MOD ]] && USED=$(cd "$DIR" && go list -m -f '{{.Dir}}' 2>/dev/null) &&
+  ! grep -qxF "$MODDIR" <<<"$USED"; then
+  WORK=""
+  export GOWORK=off
+fi
+
 # Run from the toplevel unless the module or workspace sits below it and cannot
 # load from there. The working directory picks the config and is the base of
 # relative-path-mode wd, gitroot and new-from-rev.

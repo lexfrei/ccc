@@ -281,6 +281,18 @@ def test_dot_segments_in_file_path_are_not_a_skipped_name():
         assert "c/x.go:5" in context, repr(context)
 
 
+def test_module_missing_from_go_work_is_linted_on_its_own():
+    with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
+        path = make_module(tmp, DIRTY, subdir="tools")
+        root = path.parent.parent
+        (root / "a").mkdir()
+        (root / "a" / "go.mod").write_text("module example.com/a\n\ngo 1.22\n")
+        (root / "a" / "a.go").write_text("package a\n")
+        (root / "go.work").write_text("go 1.22\n\nuse ./a\n")
+        context = run_hook(path, tmpdir)
+        assert "tools/m.go:5" in context, repr(context)
+
+
 if __name__ == "__main__":
     for tool in ("go", "golangci-lint"):
         if not shutil.which(tool):
