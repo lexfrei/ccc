@@ -431,15 +431,12 @@ def signs_off(root: str, base: str) -> bool:
 
 def own_commits(root: str, layer: Layer, me: str) -> list[Commit]:
     """This author's commits in the layer; a header is the short sha and the subject."""
-    raw = git(
-        ["log", "--no-merges", "--format=%x1e%h %s%x1f%ae%x1f%B", f"{layer.lower}..{layer.upper}"],
-        root,
-    )
+    # A commit message can hold any byte but NUL.
+    log = ["log", "-z", "--no-show-signature", "--no-merges", "--format=%h %s%x00%ae%x00%B"]
+    fields = git([*log, f"{layer.lower}..{layer.upper}"], root).split("\0")
     out: list[Commit] = []
-    for record in raw.split("\x1e"):
-        if record.count("\x1f") < 2:
-            continue
-        header, email, body = record.split("\x1f", 2)
+    for at in range(0, len(fields) - 2, 3):
+        header, email, body = fields[at : at + 3]
         if me and email.strip().lower() != me.lower():
             continue
         out.append(Commit(header.strip(), body))

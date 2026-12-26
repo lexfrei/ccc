@@ -1035,11 +1035,41 @@ def test_the_hint_on_a_detached_head_has_a_placeholder() -> None:
         assert "branch.<branch>.trailerGuardBase" in err
 
 
-def test_git_output_that_does_not_parse_is_skipped() -> None:
-    layer = trailer_guard.Layer("base", "HEAD", None)
-    for raw in ("", "\x1eabc no fields"):
-        with mock.patch.object(trailer_guard, "git", return_value=raw):
-            assert trailer_guard.own_commits(".", layer, "") == [], raw
+def test_control_bytes_in_a_message_hide_nothing() -> None:
+    session = "Claude-Session: https://x/y\n"
+    for message in (
+        f"feat: body\n\n{SIGNOFF}\n\x1e\n{session}",
+        f"feat: body\n\n{SIGNOFF}\n\x1f\x1f\n{session}",
+        f"feat: split \x1f subject\n\n{SIGNOFF}\n{session}",
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(tmp)
+            commit(repo, message)
+            commit(repo, f"feat: clean\n\n{SIGNOFF}\n")
+            code, err = run_hook(repo, command="git push", event="PreToolUse")
+            assert code == 2, (message, err)
+            assert "1 commit carries a Claude-Session line" in err, (message, err)
+
+
+# What `log.showSignature` does to a signed commit, without needing a key.
+SHOWS_SIGNATURES: Final[str] = (
+    'case " $* " in *" --no-show-signature "*) ;; *" log "*) echo "Good signature";; esac\n'
+    'exec "$GIT" "$@"'
+)
+
+
+def test_shown_signatures_stay_out_of_the_commit_list() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        layer = trailer_guard.Layer("origin/main", "HEAD", None)
+        with mock.patch.dict(os.environ, fake_git(tmp, SHOWS_SIGNATURES), clear=True):
+            (found,) = trailer_guard.own_commits(repo, layer, "")
+        assert found.header.endswith(" feat: lower leaks"), found
+        assert "Good signature" not in found.header, found
+
+
+def test_a_ref_without_a_name_is_skipped() -> None:
     with mock.patch.object(trailer_guard, "git", return_value="\nnameless"):
         assert trailer_guard.local_tips(".") == {}
 
