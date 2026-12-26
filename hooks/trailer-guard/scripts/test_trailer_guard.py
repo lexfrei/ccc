@@ -892,7 +892,7 @@ def test_every_git_call_that_fails_is_refused() -> None:
 def test_a_git_that_hangs_is_refused() -> None:
     with (
         mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("git", 10)),
-        mock.patch("sys.stdin", io.StringIO(push_payload().decode())),
+        mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(push_payload()))),
         contextlib.redirect_stderr(io.StringIO()) as err,
     ):
         assert_not_judged((trailer_guard.main(), err.getvalue()), "inspect the repository")
@@ -930,6 +930,34 @@ def test_a_nul_byte_does_not_disturb_the_matching() -> None:
             code, err = run_hook(repo, command=command, event="PreToolUse")
             assert code == 2, (command, err)
             assert "blocked this command" in err, (command, err)
+
+
+def test_output_that_is_not_plain_text_is_still_judged() -> None:
+    posix = {**GIT_ENV, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        show = ["git", "-C", repo, "cat-file", "commit", "HEAD"]
+        raw = subprocess.run(show, env=GIT_ENV, capture_output=True, check=True).stdout
+        store = ["git", "-C", repo, "hash-object", "-t", "commit", "-w", "--stdin"]
+        done = subprocess.run(
+            store, input=raw + b"\xff\xfe\n", env=GIT_ENV, capture_output=True, check=True
+        )
+        git(repo, "reset", "--quiet", "--hard", done.stdout.decode().strip())
+        code, err = run_raw(push_payload(cwd=repo))
+        assert code == 2, err
+        assert "blocked this command" in err, err
+
+    with tempfile.TemporaryDirectory(suffix="-кофе") as tmp:
+        repo = make_stack(tmp, lower=LEAKY.replace("lower", "нижний"))
+        git(repo, "branch", "--move", "part-1", "часть")
+        git(repo, "branch", "--move", "part-2", "верх")
+        commit(repo, LEAKY.replace("lower", "верхний"))
+        for env in (GIT_ENV, posix):
+            code, err = spawn(push_payload(cwd=repo), env)
+            assert code == 2, err
+            assert "blocked this command" in err, err
+            assert "below this branch" in err, err
 
 
 def test_the_integration_branch_is_found_under_its_other_names() -> None:

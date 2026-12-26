@@ -229,28 +229,33 @@ def invokes(command: str, pattern: re.Pattern[str]) -> bool:
 
 
 def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
+    # Paths, names and messages are UTF-8 whatever the locale says, and bytes that
+    # are not survive the way out of git and back in.
+    argv = [arg.encode("utf-8", "surrogateescape") for arg in ("git", "-C", cwd, *args)]
     try:
-        return subprocess.run(
-            ["git", "-C", cwd, *args],
+        done = subprocess.run(
+            argv,
             capture_output=True,
-            text=True,
             timeout=10,
             # repo_root() tells answers apart by their English wording.
             env={**os.environ, "LC_ALL": "C"},
         )
     except (OSError, subprocess.SubprocessError) as error:
         raise GitFailedError(f"`git {args[0]}` did not run: {error}") from error
+    # Not text mode, which would turn a CR inside a message into a line break.
+    out, err = (raw.decode("utf-8", "surrogateescape") for raw in (done.stdout, done.stderr))
+    return subprocess.CompletedProcess(args, done.returncode, out, err)
 
 
-def failure(done: subprocess.CompletedProcess[str]) -> GitFailedError:
+def failure(args: list[str], done: subprocess.CompletedProcess[str]) -> GitFailedError:
     reason = done.stderr.strip() or f"exit code {done.returncode}"
-    return GitFailedError(f"`git {done.args[3]}` failed: {reason}")
+    return GitFailedError(f"`git {args[0]}` failed: {reason}")
 
 
 def git(args: list[str], cwd: str) -> str:
     done = run_git(args, cwd)
     if done.returncode != 0:
-        raise failure(done)
+        raise failure(args, done)
     return done.stdout.strip()
 
 
@@ -260,7 +265,7 @@ def ask_git(args: list[str], cwd: str) -> str | None:
     if done.returncode == 1:
         return None
     if done.returncode != 0:
-        raise failure(done)
+        raise failure(args, done)
     return done.stdout.strip()
 
 
@@ -270,12 +275,13 @@ def resolve(revision: str, cwd: str) -> str | None:
 
 def repo_root(cwd: str) -> str | None:
     """The work tree to judge, or None where there is none."""
-    done = run_git(["rev-parse", "--show-toplevel"], cwd)
+    args = ["rev-parse", "--show-toplevel"]
+    done = run_git(args, cwd)
     if done.returncode == 0:
         return done.stdout.strip()
     if "not a git repository" in done.stderr or "must be run in a work tree" in done.stderr:
         return None
-    raise failure(done)
+    raise failure(args, done)
 
 
 def integration_fork(cwd: str, head: str) -> str | None:
@@ -564,7 +570,7 @@ def usable_path(value: object) -> str | None:
     if not isinstance(value, str) or "\0" in value:
         return None
     try:
-        os.fsencode(value)
+        value.encode("utf-8", "surrogateescape")
     except UnicodeEncodeError:
         return None
     return value
@@ -573,7 +579,7 @@ def usable_path(value: object) -> str | None:
 def read_request() -> Request | None:
     """The request on stdin, or None when it is not about a Bash command."""
     try:
-        payload: object = json.load(sys.stdin)
+        payload: object = json.loads(sys.stdin.buffer.read().decode("utf-8"))
     except (ValueError, RecursionError) as error:
         raise MalformedPayloadError("it is not valid JSON") from error
     if not isinstance(payload, dict):
