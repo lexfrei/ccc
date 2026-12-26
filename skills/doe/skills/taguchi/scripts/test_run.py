@@ -437,6 +437,19 @@ def test_a_row_named_twice_runs_once_per_sweep() -> None:
         assert results(store) == [["pass"], ["pass"], [], []]
 
 
+def test_counts_and_limits_out_of_range_are_refused() -> None:
+    bad = [("--repeats", "0"), ("--repeats", "-1")]
+    bad += [("--timeout", value) for value in ("0", "-1", "nan", "inf", "3e6")]
+    for option, value in bad:
+        with tempfile.TemporaryDirectory() as store:
+            opened(store)
+            argv = ("flaky-lockfile", "--cmd", "true", "--store", store)
+            code, out, err = run_cli("run.py", *argv, f"{option}={value}")
+            assert (code, out) == (2, ""), (option, value)
+            assert err.startswith(f"error: {option} is "), (option, value)
+            assert results(store) == [[]] * 4
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

@@ -31,9 +31,12 @@ import string
 import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
-from typing import Literal, NamedTuple
+from typing import Final, Literal, NamedTuple
 
 import experiment
+
+# The wait underneath takes milliseconds in a 32-bit int.
+MAX_TIMEOUT_SECONDS: Final = 2_000_000
 
 
 class Outcome(NamedTuple):
@@ -214,6 +217,10 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
 
 def main(argv: Sequence[str]) -> None:
     opts = parse_arguments(argv)
+    if opts.repeats is not None and opts.repeats < 1:
+        raise ValueError("--repeats is sweeps of the array: 1 or more")
+    if opts.timeout is not None and not 0 < opts.timeout <= MAX_TIMEOUT_SECONDS:
+        raise ValueError(f"--timeout is seconds per run: above 0, at most {MAX_TIMEOUT_SECONDS}")
 
     state = experiment.load(opts.slug, opts.store)
     good, bad = state["baselines"]["good"], state["baselines"]["bad"]
@@ -224,7 +231,7 @@ def main(argv: Sequence[str]) -> None:
             f"(`experiment.py baseline {opts.slug} --good ... --bad ...`)"
         )
 
-    repeats = max(1, opts.repeats or state.get("repeats", 1))
+    repeats = opts.repeats or max(1, state.get("repeats", 1))
     order = pending(state, opts.only, opts.redo, repeats)
     if not order:
         print("nothing left to run — every row has its results")
