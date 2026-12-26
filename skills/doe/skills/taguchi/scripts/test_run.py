@@ -6,11 +6,14 @@ import os
 import subprocess
 import sys
 import tempfile
+from typing import Final
 from unittest import mock
 
 import experiment
 import run as runner
 from run_cli import run_cli
+
+SKILL_DIRECTORY: Final = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def opened(store: str, repeats: int = 1, baselines: bool = True) -> experiment.State:
@@ -336,6 +339,53 @@ def test_streams_do_not_fuse_into_one_number() -> None:
     _, output = runner.execute("printf 'p95=12'; printf '34\\n' >&2", True, None, None)
     assert output == "p95=12\n34\n"
     assert runner.extract(r"p95=([0-9]+)", output) == 12.0
+
+
+def test_a_command_that_cannot_run_is_refused_before_results_are_cleared() -> None:
+    bad = {
+        "echo {}": "--cmd references '0' but the factors are: os, node, cache",
+        "echo {os.upper}": "--cmd references 'os.upper'",
+        "echo {os[0]}": "--cmd references 'os[0]'",
+        "echo {os": "expected '}' before end of string",
+        "echo 'x": "No closing quotation",
+        " ": "--cmd is empty",
+        "no-such-program {os}": "No such file or directory: 'no-such-program'",
+        f"{SKILL_DIRECTORY}/SKILL.md {{os}}": "Permission denied",
+    }
+    for command, message in bad.items():
+        with tempfile.TemporaryDirectory() as store:
+            finished(store)
+            code, out, err = run_cli(
+                "run.py", "flaky-lockfile", "--cmd", command, "--store", store, "--redo"
+            )
+            assert (code, out) == (2, ""), command
+            assert message in err, command
+            assert results(store) == [["pass"]] * 4, command
+
+
+def test_an_invalid_metric_regex_is_refused_before_results_are_cleared() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        finished(store)
+        code, out, err = run_cli(
+            "run.py",
+            *("flaky-lockfile", "--cmd", "true", "--metric", "(", "--store", store, "--redo"),
+        )
+        assert (code, out) == (2, "")
+        assert err.startswith("error: --metric is not a valid regex: ")
+        assert results(store) == [["pass"]] * 4
+
+
+def test_an_empty_shell_command_is_refused() -> None:
+    try:
+        runner.substitute(" ", {}, True)
+    except ValueError as error:
+        assert "--cmd is empty" in str(error)
+        return
+    raise AssertionError("accepted a command that does nothing")
+
+
+def test_a_factor_name_with_a_dot_can_be_substituted() -> None:
+    assert runner.substitute("t {x.y}", {"x.y": "1"}, False) == "t 1"
 
 
 if __name__ == "__main__":

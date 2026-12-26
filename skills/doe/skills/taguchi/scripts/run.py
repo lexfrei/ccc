@@ -20,13 +20,16 @@ the output as a number.
 from __future__ import annotations
 
 import argparse
+import errno
 import os
 import random
 import re
 import shlex
+import shutil
+import string
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal, NamedTuple
 
 import experiment
@@ -55,14 +58,43 @@ class Arguments(argparse.Namespace):
     dry_run: bool
 
 
+class FactorFormatter(string.Formatter):
+    """str.format whose whole field name is a factor, with no attribute or index access."""
+
+    def get_field(
+        self, field_name: str, args: Sequence[object], kwargs: Mapping[str, object]
+    ) -> tuple[object, str]:
+        return kwargs[field_name], field_name
+
+
 def substitute(template: str, values: Mapping[str, str], use_shell: bool) -> str:
     quoted = {name: value if use_shell else shlex.quote(value) for name, value in values.items()}
     try:
-        return template.format(**quoted)
+        command = FactorFormatter().vformat(template, (), quoted)
     except KeyError as missing:
         raise ValueError(
             f"--cmd references {missing} but the factors are: " + ", ".join(values)
         ) from None
+    if not (command.strip() if use_shell else shlex.split(command)):
+        raise ValueError("--cmd is empty")
+    return command
+
+
+def check_programs(commands: Iterable[str]) -> None:
+    """Refuse a command that cannot start, while the recorded results still stand."""
+    for command in commands:
+        program = shlex.split(command)[0]
+        if shutil.which(program) is None:
+            found = os.path.dirname(program) and os.path.exists(program)
+            code = errno.EACCES if found else errno.ENOENT
+            raise OSError(code, os.strerror(code), program)
+
+
+def check_metric(pattern: str) -> None:
+    try:
+        re.compile(pattern)
+    except re.error as error:
+        raise ValueError(f"--metric is not a valid regex: {error}") from None
 
 
 def extract(pattern: str, text: str) -> float | None:
@@ -185,6 +217,15 @@ def main(argv: Sequence[str]) -> None:
     if not order:
         print("nothing left to run — every row has its results")
         return
+    commands = {
+        run["run"]: substitute(opts.cmd, run["values"], opts.shell)
+        for run in state["runs"]
+        if run["run"] in order
+    }
+    if opts.metric:
+        check_metric(opts.metric)
+    if not opts.shell and not opts.dry_run:
+        check_programs(commands.values())
     if opts.redo or opts.only:
         for run in state["runs"]:
             if run["run"] in order:
@@ -193,7 +234,6 @@ def main(argv: Sequence[str]) -> None:
             experiment.save(state, opts.store)
 
     rnd = random.Random(opts.seed)
-    by_index = {run["run"]: run for run in state["runs"]}
     # What a row still owes, not what the sheet asks for as a whole: a resumed
     # array holds results already, and running the full count for every
     # selected row again is what unbalances the repetition count the whole-array
@@ -207,8 +247,7 @@ def main(argv: Sequence[str]) -> None:
             rnd.shuffle(sequence)
         for index in sequence:
             done[index] += 1
-            values = by_index[index]["values"]
-            command = substitute(opts.cmd, values, opts.shell)
+            command = commands[index]
             label = f"sweep {sweep}/{repeats} run {index}"
             if opts.dry_run:
                 print(f"{label}: {command}")
