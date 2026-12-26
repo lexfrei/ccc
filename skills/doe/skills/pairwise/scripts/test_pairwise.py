@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import re
+import runpy
+import sys
 from typing import Final
+from unittest import mock
 
+import pairwise
 from pairwise import generate, parse_excludes, parse_spec, render, verify
+
+SCRIPT: Final = pairwise.__file__
 
 MIXED: Final = {
     "net": ["fast", "slow", "flaky", "off"],
@@ -129,6 +138,58 @@ def test_render_escapes_pipes() -> None:
         if line.startswith("|"):
             # Run + factors + Result columns, so one more pipe than columns.
             assert len(re.findall(r"(?<!\\)\|", line)) == len(spec) + 3
+
+
+def cli(*argv: str) -> tuple[int, str, str]:
+    """Exit code, stdout and stderr of `python3 pairwise.py argv...`."""
+    out, err = io.StringIO(), io.StringIO()
+    code = 0
+    arguments = mock.patch.object(sys, "argv", [SCRIPT, *argv])
+    with arguments, contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            runpy.run_path(SCRIPT, run_name="__main__")
+        except SystemExit as stop:
+            code = stop.code if isinstance(stop.code, int) else int(stop.code is not None)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_cli_prints_the_sheet() -> None:
+    code, out, err = cli("os=linux,macos", "node=18,20")
+    assert (code, err) == (0, "")
+    assert out.startswith("| Run | os | node | Result |\n| --- | --- | --- | --- |\n| 1 | ")
+    assert out.endswith("\n\n4 runs, all reachable pairs covered (full factorial: 4)\n")
+
+
+def test_cli_emits_json_and_honours_excludes() -> None:
+    spec = ("os=linux,macos", "browser=chrome,safari")
+    code, out, _ = cli(*spec, "--exclude", "os=linux & browser=safari", "--json")
+    sheet = json.loads(out)
+    assert code == 0
+    assert sheet["factors"] == {"os": ["linux", "macos"], "browser": ["chrome", "safari"]}
+    assert len(sheet["runs"]) == 3
+    assert {"os": "linux", "browser": "safari"} not in sheet["runs"]
+
+
+def test_cli_reports_a_bad_spec() -> None:
+    assert cli("os=linux,macos") == (2, "", "error: need at least 2 factors\n")
+
+
+def test_an_array_that_fails_verification_is_not_printed() -> None:
+    with mock.patch.object(pairwise, "verify", return_value=["row 1 is wrong"]):
+        try:
+            pairwise.main(["os=linux,macos", "node=18,20"])
+        except AssertionError as error:
+            assert "generator bug" in str(error)
+            return
+    raise AssertionError("printed an array that failed verification")
+
+
+def test_a_pair_blocked_by_every_level_of_a_third_factor_is_unreachable() -> None:
+    spec = {"a": ["1", "2"], "b": ["x", "y"], "c": ["p", "q"]}
+    forbidden = parse_excludes(["a=1 & b=x & c=p", "a=1 & b=x & c=q"], spec)
+    rows = generate(spec, forbidden)
+    assert verify(rows, spec, forbidden) == []
+    assert not [row for row in rows if row["a"] == "1" and row["b"] == "x"]
 
 
 if __name__ == "__main__":
