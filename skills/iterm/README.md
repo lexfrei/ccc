@@ -114,7 +114,7 @@ Claude Code keeps no record of how a session was launched, so a `SessionStart` h
 - The hook runs on every `SessionStart` source. On Claude Code 2.1.355 `--resume` kept the session id, while `/clear` and `--fork-session` started a new one, which got its own file.
 - An error never fails a start. If the file cannot be written or removed, the session runs as usual and the record may be missing or out of date.
 - Only the marker is restored, not the other launch flags. For a session marked `agents`, add `--teammate-mode in-process` to the resume command by hand if it is not your default.
-- Files of sessions that are gone stay in place. Each holds at most 6 bytes, and nothing reads one unless `wake-up-neo` finds that session again.
+- After updating the record, the hook removes files that are of no use any more: last written more than 30 days ago, with no transcript of that session under `projects/`, which is where `wake-up-neo` looks for sessions. It skips the starting session's own file and anything but a regular file whose name consists of letters, digits and hyphens, so do not keep files of your own there. If the transcripts cannot be listed, or `iterm-unattended` is itself a symlink, it removes nothing. `PRUNE_AFTER_SECONDS` in the script sets the limit.
 
 ```bash
 python3 scripts/test_unattended_mark.py
