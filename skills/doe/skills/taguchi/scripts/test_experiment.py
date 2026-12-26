@@ -304,6 +304,21 @@ def test_pipes_and_line_breaks_do_not_break_the_table() -> None:
         assert len(table) == 6
 
 
+def test_a_contradicting_baseline_is_noticed_in_any_spelling() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        state = fresh(store)
+        for good, bad, contradicts in (
+            ("FAIL", "fail", True),
+            ("broken", "fail", True),
+            ("pass", "OK", True),
+            ("Pass", "bad", False),
+            ("0", "1", False),
+            ("120", "300", False),
+        ):
+            state["baselines"] = {"good": good, "bad": bad}
+            assert ("contradicts the setup" in describe(state)) == contradicts, (good, bad)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

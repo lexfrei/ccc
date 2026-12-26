@@ -30,9 +30,14 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Final, TypedDict, cast
 
+from analyze import FAIL_WORDS, PASS_WORDS
 from design import COVARIATE_PREFIX, build, cell, parse_spec, select
 
 STORE: Final = ".doe"
+
+# Without the digits: a baseline of 0 errors is a measurement and a good one.
+FAILED: Final = FAIL_WORDS - {"0"}
+PASSED: Final = PASS_WORDS - {"1"}
 
 
 class Baselines(TypedDict):
@@ -226,7 +231,7 @@ def describe(state: State) -> str:
         )
     else:
         lines.append(f"Baselines: good={good}, bad={bad}")
-        if good in ("fail", "failed") or bad in ("pass", "passed"):
+        if good.strip().lower() in FAILED or bad.strip().lower() in PASSED:
             lines.append(
                 "  A baseline contradicts the setup — the factor list or the "
                 "levels are wrong, and the array cannot fix that."
