@@ -48,7 +48,7 @@ SINGLE_LINE_MARKDOWN: Final[dict[str, str]] = {
     "other marker inside a fence": "```\n~~~\na\nb\n```\ntext",
     "yaml front matter": "---\na: 1\nb: 2\n---\ntext",
     "toml front matter": "+++\na = 1\nb = 2\n+++\ntext",
-    "unclosed front matter": "---\na\nb",
+    "yaml front matter ended by dots": "---\na: 1\nb: 2\n...\ntext",
     "badge column": "[![a](b)](c)\n[![d](e)](f)",
     "image column": "![a](b)\n  ![c](d)\n[![e](f)](g)",
 }
@@ -96,6 +96,17 @@ def blocked(*lines: str, file_path: str = "/r/a.md") -> Result:
     )
 
 
+def assert_judged(cases: dict[str, tuple[str, list[str]]]) -> None:
+    """Check each text against the paragraphs it should be blocked for, none meaning it passes."""
+    wrong: dict[str, str] = {}
+    for name, (content, paragraphs) in cases.items():
+        result = write(content)
+        expected = blocked(*(f"lines {item}" for item in paragraphs)) if paragraphs else PASSES
+        if result != expected:
+            wrong[name] = f"exit {result.code}: {result.stderr.partition('content):')[2].strip()}"
+    assert not wrong, wrong
+
+
 def assert_unreadable(result: Result, reason: str) -> None:
     assert (result.code, result.stdout) == (1, ""), result
     assert result.stderr.startswith("md-no-hardwrap: hook input not checked: "), result
@@ -114,8 +125,18 @@ def test_markdown_without_wrapped_paragraphs_passes() -> None:
 
 
 def test_wrapped_paragraph_is_blocked_with_its_lines() -> None:
-    for name, (content, paragraphs) in WRAPPED_MARKDOWN.items():
-        assert write(content) == blocked(*(f"lines {item}" for item in paragraphs)), name
+    assert_judged(WRAPPED_MARKDOWN)
+
+
+def test_opening_rule_is_not_front_matter_unless_it_closes() -> None:
+    assert_judged(
+        {
+            "rule at the top": ("---\n\none\ntwo", ["3-4: one | two"]),
+            "toml closer for yaml": ("---\none\ntwo\n+++", ["2-4: one | two | +++"]),
+            "yaml closer for toml": ("+++\n\none\ntwo\n---", ["3-4: one | two"]),
+            "rule at the top, no wrap": ("---\n\none\n\ntwo", []),
+        }
+    )
 
 
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:

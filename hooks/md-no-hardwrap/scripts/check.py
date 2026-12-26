@@ -47,7 +47,7 @@ Lines that are NOT prose-paragraph and therefore don't count toward the
     * admonition openers (^!!! or ^??? -- MkDocs Material syntax)
     * horizontal rules (---, ***, ___ on a line)
     * HTML block tags
-    * YAML/TOML front-matter (--- ... --- or +++ ... +++ at the top)
+    * YAML/TOML front-matter (--- ... --- or +++ ... +++ at the top), if it closes
 
 Everything else is treated as prose: consecutive prose lines form one paragraph,
 and any paragraph longer than ONE LINE is a violation. The renderer collapses
@@ -149,6 +149,22 @@ def classify_non_paragraph(line: str) -> bool:
     return bool(_RE_HR.match(line))
 
 
+def front_matter_length(lines: list[str]) -> int:
+    """Return how many leading lines are front matter: 0 unless a closing delimiter is found.
+
+    An opening `---` that nothing closes is a horizontal rule. YAML may also
+    end with `...`.
+    """
+    opener = _RE_FRONT_MATTER.match(lines[0])
+    if opener is None:
+        return 0
+    closers = ("---", "...") if opener[1] == "---" else ("+++",)
+    for count, line in enumerate(lines[1:], start=2):
+        if line.strip() in closers:
+            return count
+    return 0
+
+
 def find_violations(content: str) -> list[Violation]:
     """Scan content; return list of multi-line prose paragraphs (1-based line numbers)."""
     violations: list[Violation] = []
@@ -158,16 +174,9 @@ def find_violations(content: str) -> list[Violation]:
     in_fence = False
     fence_marker = ""  # "```" or "~~~"
     in_html_comment = False
-    in_front_matter = False
-    front_matter_marker = ""
 
     para_start: int | None = None
     para_lines: list[str] = []
-
-    # Detect leading front matter
-    if lines and _RE_FRONT_MATTER.match(lines[0]):
-        in_front_matter = True
-        front_matter_marker = lines[0].strip()
 
     def close_paragraph(end_line_inclusive: int) -> None:
         nonlocal para_start, para_lines
@@ -190,16 +199,8 @@ def find_violations(content: str) -> list[Violation]:
         para_start = None
         para_lines = []
 
-    for idx, raw in enumerate(lines, start=1):
-        # Front-matter handling: skip until closing delimiter
-        if in_front_matter and idx > 1:
-            if raw.strip() == front_matter_marker:
-                in_front_matter = False
-            continue
-        if in_front_matter:
-            # First-line delimiter; nothing else to do
-            continue
-
+    body_start = front_matter_length(lines)
+    for idx, raw in enumerate(lines[body_start:], start=body_start + 1):
         # HTML-comment block handling. A `<!--` opens; `-->` closes. While
         # inside, every line is non-paragraph (multi-line HTML comments are
         # routine in docs corpora and obviously not prose).
