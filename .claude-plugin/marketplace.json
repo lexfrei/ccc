@@ -205,7 +205,7 @@
     },
     {
       "name": "iterm",
-      "description": "Manage independent Claude Code sessions in iTerm2: restore sessions killed by an unplanned shutdown and launch new top-level sessions in named worktrees with explicit models and task briefs",
+      "description": "Manage independent Claude Code sessions in iTerm2: launch new top-level sessions in named worktrees with explicit models and task briefs, notice and answer sessions stuck on a prompt, refuse permission prompts in sessions marked as unattended, and restore sessions killed by an unplanned shutdown",
       "source": "./skills/iterm",
       "category": "productivity"
     }

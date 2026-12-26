@@ -27,11 +27,21 @@ The marketplace registry is `.claude-plugin/marketplace.json` — it indexes all
 
 ## Validation
 
-No build system or linters. Plugins that have tests keep them next to the code they check, as `test_*.py` files beside the scripts or in a `tests/` directory. Every such file has a `__main__` entry, so it runs directly with `python3`. Some need Python packages such as pytest and numpy, or tools such as `go` and `golangci-lint` on PATH, so check the file and the plugin README for what it needs. Run the tests of every plugin whose scripts change.
+No build system; linters apply to Python only, see the Python section. Plugins that have tests keep them next to the code they check, as `test_*.py` files beside the scripts or in a `tests/` directory. Every such file has a `__main__` entry, so it runs directly with `python3`. Some need Python packages such as pytest and numpy, or tools such as `go` and `golangci-lint` on PATH, so check the file and the plugin README for what it needs. Run the tests of every plugin whose scripts change.
 
 Two validator invocations, and they check different things: `claude plugin validate .` at the repo root covers manifests, `source` path syntax, and `renames` chains but never opens an agent file, while `claude plugin validate ./<path-to-plugin>` also parses each agent's frontmatter and fails on YAML that would load with every field silently dropped. Run the root form after editing `marketplace.json` and the per-plugin form after touching an agent.
 
 Know the gaps, because each one is a place the validator says "passed" over a broken tree. A `source` pointing at a directory that does not exist passes — only malformed paths are rejected — so a deleted or renamed plugin directory is caught by nothing but a manual check. Field values are never checked either: an invalid `color`, an unknown model, or a `permissionMode` that plugin agents silently ignore all pass. The rest is manual: entries match the actual directory structure, plugin.json metadata is correct, a plugin's description is identical in `plugin.json` and its marketplace entry, and every plugin whose content changed carries a version bump before the branch is published — one bump per branch covering all of its commits, not one per commit. `claude plugin validate` checks neither of those two.
+
+## Python
+
+Python in this repository is written strict. This applies to new files and to code changed in existing ones; older scripts are brought up to it opportunistically.
+
+- Full type annotations on every function, method and module-level name. No bare `Any`; where an untyped dependency forces one, confine it to a single thin adapter.
+- Typed structures (dataclasses or `TypedDict`) rather than loose dicts, with external input — JSON from a CLI, hook input on stdin — parsed and validated in one place.
+- `mypy --strict`, `ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN` and `ruff format --isolated --line-length 100 --check` pass on those files. A tool that is not installed is run through `uvx`, not skipped. No per-plugin config file is added for this: the options go on the command line, and the plugin README records the exact commands.
+- Tests cover every branch, including the error paths, and do not sleep, call a real external CLI or need a running application. They keep the `__main__` entry described under Validation.
+- A hook script never turns broken or unexpected input into an allow and never crashes the session; what it does instead is decided and tested.
 
 ## Content Guidelines
 
