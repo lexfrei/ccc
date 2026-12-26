@@ -918,12 +918,18 @@ def test_the_push_hook_blocks_when_it_fails_itself() -> None:
     assert [hook["onFailure"] for hook in before["hooks"]] == ["block"]
 
 
-def test_an_error_in_the_judging_itself_is_not_hidden() -> None:
-    """Well-formed input that trips the matching: a placeholder with no body behind it."""
-    code, err = spawn(push_payload(tool_input={"command": "echo \x005\x00"}), GIT_ENV)
-    assert code == 1, err
-    assert err.startswith("Traceback"), err
-    assert "IndexError" in err, err
+def test_a_nul_byte_does_not_disturb_the_matching() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        for command in (
+            "echo \x005\x00; git push",
+            "bash -c 'a \x003\x00 b' && git push",
+            "git pu\x00sh",
+        ):
+            code, err = run_hook(repo, command=command, event="PreToolUse")
+            assert code == 2, (command, err)
+            assert "blocked this command" in err, (command, err)
 
 
 def test_the_integration_branch_is_found_under_its_other_names() -> None:

@@ -214,6 +214,8 @@ def invokes(command: str, pattern: re.Pattern[str]) -> bool:
         bodies.append(match.group(3))
         return " " + BODY_MARK % (len(bodies) - 1) + " "
 
+    # A shell drops NUL bytes, and one left in would read as a placeholder below.
+    command = command.replace("\0", "")
     for segment in SEGMENT_RE.split(HEREDOC_RE.sub(park, command)):
         code, texts = strip_text(segment)
         texts = [BODY_MARK_RE.sub(lambda mark: bodies[int(mark.group(1))], text) for text in texts]
