@@ -38,7 +38,7 @@ Lines that are NOT prose-paragraph and therefore don't count toward the
 "paragraph span" tally:
 
     * blank lines (separators)
-    * fenced code blocks (```...``` or ~~~...~~~)
+    * fenced code blocks (```...``` or ~~~...~~~, closed by a run at least as long)
     * indented code blocks (>=4 spaces deeper than the list item, admonition or
       content tab they are in, and not directly under a line of prose). In an
       Edit, only under an item that the hunk itself contains
@@ -71,6 +71,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from bisect import bisect
 from itertools import groupby
 from typing import Final, NamedTuple
 
@@ -131,7 +132,9 @@ _RE_SETEXT_UNDERLINE: Final[re.Pattern[str]] = re.compile(r"^\s*(=+|-+)\s*$")
 _RE_ADMONITION_OPENER: Final[re.Pattern[str]] = re.compile(r"^\s*(\?\?\?|!!!)")
 _RE_HTML_BLOCK: Final[re.Pattern[str]] = re.compile(r"^\s*</?[a-zA-Z][^>]*>?\s*$")
 _RE_HTML_COMMENT_OPEN: Final[re.Pattern[str]] = re.compile(r"^\s*<!--")
-_RE_FENCE: Final[re.Pattern[str]] = re.compile(r"^\s*(```|~~~)")
+# A backtick fence has no backtick after the opening run; "```a``` b" is prose.
+_RE_FENCE_OPEN: Final[re.Pattern[str]] = re.compile(r"^\s*(`{3,}(?!.*`)|~{3,})")
+_RE_FENCE_CLOSE: Final[re.Pattern[str]] = re.compile(r"^ *(`{3,}|~{3,})\s*$")
 _RE_HR: Final[re.Pattern[str]] = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
 _RE_FRONT_MATTER: Final[re.Pattern[str]] = re.compile(r"^\s*(---|\+\+\+)\s*$")
 # Badge / image-link rows: canonical GitHub README layout puts one shield or
@@ -299,7 +302,8 @@ def read_quote(line: str, is_open: bool, above: Quote | None) -> tuple[bool, Quo
         elif block == "-->":
             ends = block in line
         else:
-            ends = _RE_FENCE.match(line) is not None and block in line
+            closing = _RE_FENCE_CLOSE.match(line)
+            ends = closing is not None and closing[1].startswith(block)
         return False, Quote(level, "" if ends else block, columns)
     if is_blank(line):
         return False, Quote(level, "", columns)
@@ -338,7 +342,7 @@ def read_quote(line: str, is_open: bool, above: Quote | None) -> tuple[bool, Quo
     body_column = base + indent_of(line) + 4
     if _RE_ADMONITION_OPENER.match(line):
         return False, Quote(level, "", (*inside, body_column))
-    if fence := _RE_FENCE.match(line):
+    if fence := _RE_FENCE_OPEN.match(line):
         block = fence[1]
     elif _RE_HTML_COMMENT_OPEN.match(line):
         block = "" if "-->" in line else "-->"
@@ -360,7 +364,14 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
     lines = content.split("\n")
     body_start = front_matter_length(lines)
 
-    fence_marker = ""  # "```" or "~~~" while inside a fence
+    fence_marker = ""  # the opening run, e.g. "```"
+    fence_limit = 0  # a closing run is indented less than this
+    closing_runs = [
+        (number, indent_of(run[0]), run[1])
+        for number, line in enumerate(lines, start=1)
+        if (run := _RE_FENCE_CLOSE.match(line.expandtabs(4)))
+    ]
+    unclosed: dict[tuple[str, int], int] = {}  # the limits no closing run was found for
     in_html_comment = False
     in_table = False
     is_tableless = False  # the open paragraph cannot turn into a table
@@ -407,6 +418,19 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
         paragraph.clear()
         in_table = in_quote = follows_definition = is_tableless = False
 
+    def is_closed(marker: str, number: int) -> bool:
+        """Return True iff a closing run follows the fence before its HTML block ends."""
+        # Many fences without one would take quadratic time.
+        if unclosed.get((marker, html_last), -1) >= fence_limit:
+            return False
+        for last, column, run in closing_runs[bisect(closing_runs, (number + 1, 0, "")) :]:
+            if last > html_last:
+                break
+            if column < fence_limit and run.startswith(marker):
+                return True
+        unclosed[marker, html_last] = fence_limit
+        return False
+
     def has_open_text() -> bool:
         in_paragraph = bool(paragraph) and paragraph[-1].number not in (html_line, table_text)
         return in_paragraph or in_quote or follows_definition
@@ -451,7 +475,9 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
             continue
 
         if fence_marker:
-            if _RE_FENCE.match(raw) and fence_marker in raw:
+            # The closing run is of the same character and at least as long.
+            closing = _RE_FENCE_CLOSE.match(line)
+            if closing and closing[1].startswith(fence_marker) and indent < fence_limit:
                 fence_marker = ""
             continue
 
@@ -560,7 +586,7 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
             containers = [*inside, indent_of(line) + 4]
             continue
 
-        fence = _RE_FENCE.match(line)
+        fence = _RE_FENCE_OPEN.match(line)
         if fence or _RE_HTML_COMMENT_OPEN.match(line):
             if goes_on:
                 paragraph.append(aside)
@@ -574,7 +600,15 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
                 continue
             if goes_on:
                 continue
-            fence_marker = fence[1]
+            # Four columns deeper than its container a run is code, not a closing
+            # fence. An opening fence can be that deep in an HTML block or in a hunk
+            # read on its own, and there it sets the base itself.
+            base = inside[-1] if inside else 0
+            fence_limit = (indent if is_deep or in_html_block else base) + 4
+            # A run in an HTML block is no fence by CommonMark. It is meant as one if a
+            # closing run follows.
+            if not in_html_block or is_closed(fence[1], number):
+                fence_marker = fence[1]
             continue
 
         column_of_text = indent_of(line)

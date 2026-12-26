@@ -410,6 +410,68 @@ def test_line_that_only_looks_like_a_block_does_not_end_the_text() -> None:
                 [],
             ),
             "style on one line": ("<style>a</style>\n- b\n  c", ["2-3: - b | c"]),
+            "fence not closed in time": ("<pre>\n```\n</pre>\n- a\n  b\n```", ["4-5: - a | b"]),
+            "closing run too short": ("<div>\n````\na\n```\n\nb\nc", ["6-7: b | c"]),
+            "fences without an end": (
+                "- <div>\n  ```a\n- <div>\n  ```a\n\nb\nc",
+                ["6-7: b | c"],
+            ),
+            "text left of the item with a table": (
+                "- a | b\n  --- | ---\n  c\nd\n2) e",
+                ["4-5: d | 2) e"],
+            ),
+            "code below text under a table": (
+                "a | b\n--- | ---\nc\n    - d\n<br>\n- e\n  f",
+                [],
+            ),
+            "admonition four columns deep": ("a\n    !!! b\nc\nd", ["3-4: c | d"]),
+            "underline in a table": (
+                "- a | b\n  --- | ---\n  ===\nc\n2) d",
+                ["4-5: c | 2) d"],
+            ),
+            "dashes below a definition": ("[a]: /x\n---\n2) b\nc", ["3-4: 2) b | c"]),
+            "delimiter row without a header": (
+                "a\n--- | ---\nb | c\n--- | ---",
+                ["1-4: a | --- | --- | b | c | --- | ---"],
+            ),
+            "text below HTML that ends a table": (
+                "- a | b\n  --- | ---\n  <div>\nc\n    d",
+                ["4-5: c | d"],
+            ),
+            "delimiter row below deep text": (
+                "a\n     b\n--- | ---\n--- | ---",
+                ["1-4: a | b | --- | --- | --- | ---"],
+            ),
+            "declaration": ("<!DOCTYPE html>\n- a\n  b", ["2-3: - a | b"]),
+            "instruction with a blank line": (
+                "<?a\n\n- b\n  c\n?>\n- d\n  e",
+                ["4-5: c | ?>", "6-7: - d | e"],
+            ),
+            "CDATA with a blank line": (
+                "<![CDATA[\n\n- a\n  b\n]]>\n- c\n  d",
+                ["4-5: b | ]]>", "6-7: - c | d"],
+            ),
+            "admonition in an HTML block": ("<div>\n!!! a\n- b\nc", []),
+            "tab title in an HTML block": ('<div>\n=== "a"\n- b\nc', []),
+            "comment and a blank line in HTML": (
+                "<div>\n<!-- a\n\nb -->\n- c\n  d",
+                ["5-6: - c | d"],
+            ),
+            "tag left of the item": ("- a\n<br>\n- b\nc", []),
+            "tag after more text of a definition": ("- [a]: /x\n    > b\n<br>\n- c\nd", []),
+            "underline below a tab title": (
+                '- a\nb\n=== "c"\n    ---',
+                ['1-3: - a | b | === "c"'],
+            ),
+            "row left of the item": ("- a\n | b | c |\n  --- | ---\nd", ["3-4: --- | --- | d"]),
+            "definition in an HTML block": (
+                "- <br>\n  [a]: /x\n12) b\n\n    c\n    d",
+                ["5-6: c | d"],
+            ),
+            "destination on a line of its own": (
+                "[a]:\nb\n--\n    c\nd",
+                ["1-2: [a]: | b", "4-5: c | d"],
+            ),
             "number of ten digits": ("1234567890. a\n2) b\nc", ["2-3: 2) b | c"]),
             "marker and comment in an HTML block": (
                 "<div>\n- <!-- a\n</div>\n\nb\nc",
@@ -452,6 +514,25 @@ def test_quote_without_open_text_does_not_go_on_below() -> None:
                 ["3-4: b | c"],
             ),
             "marker without text in the text": ("> a\n> *\nb\n2) c", []),
+            "table": ("> a | b\n> --- | ---\n> 1 | 2\nc\n2) d", ["4-5: c | 2) d"]),
+            "header above a line outside the quote": (
+                "> a | b\n    c\n> --- | ---\nd\n2) e",
+                [],
+            ),
+            "text left of the item with a fence": ("> - ```\n> b\nc\n2) d", []),
+            "definition": ("> [a]: /x\n> ===\nb\n2) c", []),
+            "underline outside the inner quote": (">> a\n> ===\nb\n2) c", []),
+            "item not numbered 1": ("> a\n> 2. ```\nb\n2) c", []),
+            "second item": ("> 1. a\n> 2. ```\nb\n2) c", ["3-4: b | 2) c"]),
+            "deeper quote": ("> a\n> >     b\nc\n2) d", ["3-4: c | 2) d"]),
+            "heading in an inner quote": ("> - > # a\nb\n2) c", ["2-3: b | 2) c"]),
+            "text in an inner quote": ("> - > a\nb\n2) c", []),
+            "admonition": ("> !!! a\n>     ```\nb\n2) c", ["3-4: b | 2) c"]),
+            "content tab": ('> === "a"\n>\n>     # b\nc\n2) d', ["4-5: c | 2) d"]),
+            "outer item": ("> 1. - a\n>    # b\nc\n2) d", ["3-4: c | 2) d"]),
+            "quote in the next item": ("- a\n  > <div>\n- > b\n  c\n  2) d", []),
+            "style on one line": ("> <style>a</style>\nb\n2) c", ["2-3: b | 2) c"]),
+            "blank line in an item": ("> - a\n>\n>   # b\nc\n2) d", ["4-5: c | 2) d"]),
         }
     )
 
@@ -526,6 +607,43 @@ def test_indented_hunk_is_judged_unless_its_item_is_in_sight() -> None:
     assert call("Edit", hunk) == blocked("lines 1-2: a | b")
     hunk["new_string"] = "- a\n\n      b\n      c"
     assert call("Edit", hunk) == PASSES
+
+
+def test_fence_is_closed_only_by_a_matching_run() -> None:
+    assert_judged(
+        {
+            "closed, four columns deep under text": (
+                "a\n    ```\nb\nc\n    ```",
+                ["3-4: b | c"],
+            ),
+            "not closed, four columns deep under text": (
+                "a\n    ```sh\nb\nc",
+                ["3-4: b | c"],
+            ),
+            "closed, in an HTML block": ("<div>\n```\na\nb\n```\n</div>", []),
+            "not closed, in an HTML block": ("<div>\n```\na\nb", ["3-4: a | b"]),
+            "shorter run inside": ("````\n```\na\nb\n```\nc\nd\n````", []),
+            "shorter tildes inside": ("~~~~\n~~~\na\nb\n~~~~", []),
+            "run with a language inside": ("```\n```sh\na\nb\n```", []),
+            "run indented as code inside": ("```\n    ```\na\nb\n```", []),
+            "longer run": ("```\na\n`````\nb\nc", ["4-5: b | c"]),
+            "spaces after the run": ("```\na\n```  \nb\nc", ["4-5: b | c"]),
+            "indented run": ("```\na\n   ```\nb\nc", ["4-5: b | c"]),
+            "run in an item": ("- ```\n  a\n     ```\n  b\n  c", ["4-5: b | c"]),
+            "deep fence under prose": ("a\n    ```\n    b\n    ```\n\nc\nd", ["6-7: c | d"]),
+            "deep fence in an item": (
+                "- a\n      ```\n      b\n      ```\n\n  c\n  d",
+                ["6-7: c | d"],
+            ),
+            "inline code at the start": ("```a``` b\nc", ["1-2: ```a``` b | c"]),
+            "backtick after tildes": ("~~~ a`b\nc\nd\n~~~", []),
+        }
+    )
+
+
+def test_deep_fence_in_a_hunk_on_its_own_is_closed() -> None:
+    hunk = {"file_path": "/r/a.md", "new_string": "    ```\n    a\n    b\n    ```\n\nc\nd"}
+    assert call("Edit", hunk) == blocked("lines 6-7: c | d")
 
 
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:
