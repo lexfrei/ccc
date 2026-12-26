@@ -47,6 +47,7 @@ Lines that are NOT prose-paragraph and therefore don't count toward the
     * admonition openers (^!!! or ^??? -- MkDocs Material syntax)
     * horizontal rules (---, ***, ___ on a line)
     * HTML block tags
+    * link reference definitions ([label]: destination "title"), unless inside a paragraph
     * YAML/TOML front-matter (--- ... --- or +++ ... +++ at the top), if it closes
 
 Everything else is treated as prose: consecutive prose lines form one paragraph,
@@ -108,6 +109,14 @@ _RE_FRONT_MATTER: Final[re.Pattern[str]] = re.compile(r"^\s*(---|\+\+\+)\s*$")
 # wrapped-prose bug rather than an intentional layout.
 _RE_BADGE_ROW: Final[re.Pattern[str]] = re.compile(r"^\s*\[!\[")  # [![alt](img)](href)
 _RE_IMAGE_ROW: Final[re.Pattern[str]] = re.compile(r"^\s*!\[")  # ![alt](img), no link around
+_RE_ESCAPED: Final[re.Pattern[str]] = re.compile(r"\\.")
+# `[label]: destination "title"`, nothing after it. GitHub reads `[^label]:` as a
+# footnote, whose text is prose.
+_RE_LINK_DEFINITION: Final[re.Pattern[str]] = re.compile(
+    r"^[ \t]*\[(?!\^)(?!\s*\])(?:[^\[\]\\]|\\.)+\]:[ \t]*"
+    r"(?:<[^<>]*>|(?P<bare>[^\s<\x00-\x1f\x7f][^\s\x00-\x1f\x7f]*))"
+    r"(?:[ \t]+(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t\r]*$"
+)
 # Admonition CONTENT is indented under the opener. We treat 4-space-indented
 # continuation lines as still inside the admonition -- they ARE prose and
 # multi-line indented prose is still a hardwrap. So indent does NOT escape the
@@ -163,6 +172,19 @@ def front_matter_length(lines: list[str]) -> int:
         if line.strip() in closers:
             return count
     return 0
+
+
+def is_link_definition(line: str) -> bool:
+    match = _RE_LINK_DEFINITION.match(line)
+    if match is None:
+        return False
+    # A destination without angle brackets needs balanced parentheses.
+    depth = 0
+    for char in _RE_ESCAPED.sub("", match["bare"] or ""):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
 
 
 def find_violations(content: str) -> list[Violation]:
@@ -251,6 +273,10 @@ def find_violations(content: str) -> list[Violation]:
         paren = _RE_ORDERED_PAREN.match(raw)
         if paren and (para_start is None or int(paren[1]) == 1):
             close_paragraph(idx - 1)
+            continue
+
+        # A definition cannot interrupt a paragraph; there it is prose.
+        if para_start is None and is_link_definition(raw):
             continue
 
         # Prose line

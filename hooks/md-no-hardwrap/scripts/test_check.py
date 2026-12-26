@@ -173,6 +173,26 @@ def test_ordered_list_with_parentheses_passes() -> None:
     )
 
 
+def test_link_reference_definitions_pass() -> None:
+    assert_judged(
+        {
+            "plain": ("[a]: http://example.com\n[b c]: /x#y\n  [d]: <e f>", []),
+            "titles": ('[a]: /x "t \\" u"\n[b]: /x \'t\'\n[c]: /x (t)', []),
+            "escaped bracket": ("[a\\]b]: /x\n[c]: /y", []),
+            "text follows": ("[a]: /x\none\ntwo", ["2-3: one | two"]),
+            "inside a paragraph": ("one\n[a]: /x", ["1-2: one | [a]: /x"]),
+            "not a destination": ("[a]: b c\n[d]: e f", ["1-2: [a]: b c | [d]: e f"]),
+            "text after the title": ('[a]: /x "t" u\nv', ['1-2: [a]: /x "t" u | v']),
+            "blank label": ("[ ]: /x\n[ ]: /y", ["1-2: [ ]: /x | [ ]: /y"]),
+            "parentheses": ("[a]: /x(y)\n[b]: /x\\(", []),
+            "open parenthesis": ("[a]: (see\nb", ["1-2: [a]: (see | b"]),
+            "stray parenthesis": ("[a]: /x)y(\nb", ["1-2: [a]: /x)y( | b"]),
+            "control character": ("[a]: /\x01\nb", ["1-2: [a]: /\x01 | b"]),
+            "footnotes": ("[^1]: one\ntwo", ["1-2: [^1]: one | two"]),
+        }
+    )
+
+
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:
     result = call("Edit", {"file_path": "/r/a.md", "new_string": "cd /srv\nmake"})
     assert result == blocked("lines 1-2: cd /srv | make")
