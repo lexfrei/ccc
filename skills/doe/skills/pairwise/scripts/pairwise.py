@@ -215,7 +215,7 @@ def generate(
     if not targets:
         raise ValueError("constraints leave no runnable combination")
     return min(
-        (_greedy(factors, idx, targets, forbidden, seed) for seed in range(max(1, restarts))),
+        (_greedy(factors, idx, targets, forbidden, seed) for seed in range(restarts)),
         key=len,
     )
 
@@ -274,6 +274,8 @@ def parse_options(argv: Sequence[str]) -> Options:
     parser.add_argument("--json", action="store_true", help="emit rows as JSON")
     opts = parser.parse_args(argv)
 
+    if opts.restarts < 1:
+        raise ValueError("--restarts is passes of the search: 1 or more")
     factors = parse_spec(opts.spec)
     return Options(
         factors=factors,
@@ -300,4 +302,7 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     except (ValueError, AssertionError) as error:
         print(f"error: {error}", file=sys.stderr)
+        raise SystemExit(2) from None
+    except RecursionError:
+        print("error: too many factors for the search, split the spec", file=sys.stderr)
         raise SystemExit(2) from None

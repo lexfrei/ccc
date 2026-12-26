@@ -199,6 +199,19 @@ def test_line_breaks_in_levels_do_not_break_the_table() -> None:
     assert any("| two lines |" in line for line in table)
 
 
+def test_a_search_without_passes_is_refused() -> None:
+    for restarts in ("0", "-3"):
+        code, out, err = cli("os=linux,macos", "node=18,20", f"--restarts={restarts}")
+        assert (code, out) == (2, "")
+        assert err == "error: --restarts is passes of the search: 1 or more\n"
+
+
+def test_more_factors_than_the_search_can_hold_is_a_clear_error() -> None:
+    code, out, err = cli(*(f"f{i}=1,2" for i in range(sys.getrecursionlimit() + 100)))
+    assert (code, out) == (2, "")
+    assert err == "error: too many factors for the search, split the spec\n"
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
