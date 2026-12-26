@@ -1,10 +1,13 @@
 """Runnable with pytest or directly: python3 test_pairwise.py"""
 
+from __future__ import annotations
+
 import re
+from typing import Final
 
 from pairwise import generate, parse_excludes, parse_spec, render, verify
 
-MIXED = {
+MIXED: Final = {
     "net": ["fast", "slow", "flaky", "off"],
     "browser": ["chrome", "firefox", "safari"],
     "os": ["linux", "macos"],
@@ -12,39 +15,39 @@ MIXED = {
 }
 
 
-def test_covers_all_pairs():
+def test_covers_all_pairs() -> None:
     assert verify(generate(MIXED), MIXED) == []
 
 
-def test_row_count_bounds():
+def test_row_count_bounds() -> None:
     rows = generate(MIXED)
     # Lower bound: the two largest factors alone need 4*3 rows.
     assert 12 <= len(rows) < 48
 
 
-def test_deterministic():
+def test_deterministic() -> None:
     assert generate(MIXED) == generate(MIXED)
 
 
-def test_every_level_appears():
+def test_every_level_appears() -> None:
     rows = generate(MIXED)
     for name, levels in MIXED.items():
         assert {row[name] for row in rows} == set(levels)
 
 
-def test_verify_detects_gap():
+def test_verify_detects_gap() -> None:
     rows = generate(MIXED)
     assert verify(rows[:-1], MIXED) != []
 
 
-def test_two_factors_is_full_factorial():
+def test_two_factors_is_full_factorial() -> None:
     spec = {"a": ["1", "2"], "b": ["x", "y", "z"]}
     rows = generate(spec)
     assert len(rows) == 6
     assert verify(rows, spec) == []
 
 
-def test_parse_spec():
+def test_parse_spec() -> None:
     parsed = parse_spec(["os=linux,macos", "node=18,20,22"])
     assert parsed == {"os": ["linux", "macos"], "node": ["18", "20", "22"]}
     for bad in (
@@ -61,20 +64,20 @@ def test_parse_spec():
         raise AssertionError(f"accepted invalid spec: {bad}")
 
 
-CONSTRAINED = {
+CONSTRAINED: Final = {
     "browser": ["chrome", "firefox", "safari"],
     "os": ["linux", "macos"],
     "net": ["fast", "slow", "flaky"],
 }
-NO_SAFARI_ON_LINUX = [{"browser": "safari", "os": "linux"}]
+NO_SAFARI_ON_LINUX: Final = [{"browser": "safari", "os": "linux"}]
 
 
-def test_restarts_never_lose_to_a_single_pass():
+def test_restarts_never_lose_to_a_single_pass() -> None:
     for spec in (MIXED, CONSTRAINED, {f"f{i}": ["0", "1"] for i in range(11)}):
         assert len(generate(spec)) <= len(generate(spec, restarts=1))
 
 
-def test_excluded_combination_never_runs():
+def test_excluded_combination_never_runs() -> None:
     rows = generate(CONSTRAINED, NO_SAFARI_ON_LINUX)
     assert verify(rows, CONSTRAINED, NO_SAFARI_ON_LINUX) == []
     assert not [r for r in rows if r["browser"] == "safari" and r["os"] == "linux"]
@@ -84,13 +87,13 @@ def test_excluded_combination_never_runs():
     }
 
 
-def test_verify_flags_an_illegal_row():
+def test_verify_flags_an_illegal_row() -> None:
     rows = generate(CONSTRAINED, NO_SAFARI_ON_LINUX)
     rows[0] = dict(rows[0], browser="safari", os="linux")
     assert verify(rows, CONSTRAINED, NO_SAFARI_ON_LINUX) != []
 
 
-def test_parse_excludes():
+def test_parse_excludes() -> None:
     assert parse_excludes(["browser=safari & os=linux"], CONSTRAINED) == [
         {"browser": "safari", "os": "linux"}
     ]
@@ -108,11 +111,9 @@ def test_parse_excludes():
         raise AssertionError(f"accepted invalid exclude: {bad}")
 
 
-def test_impossible_constraints_are_rejected():
+def test_impossible_constraints_are_rejected() -> None:
     spec = {"a": ["1", "2"], "b": ["x", "y"]}
-    forbidden = parse_excludes(
-        ["a=1 & b=x", "a=1 & b=y", "a=2 & b=x", "a=2 & b=y"], spec
-    )
+    forbidden = parse_excludes(["a=1 & b=x", "a=1 & b=y", "a=2 & b=x", "a=2 & b=y"], spec)
     try:
         generate(spec, forbidden)
     except ValueError:
@@ -120,7 +121,7 @@ def test_impossible_constraints_are_rejected():
     raise AssertionError("accepted constraints with no runnable combination")
 
 
-def test_render_escapes_pipes():
+def test_render_escapes_pipes() -> None:
     spec = {"a": ["x|y", "z"], "b": ["1", "2"]}
     sheet = render(generate(spec), spec)
     assert "x\\|y" in sheet
