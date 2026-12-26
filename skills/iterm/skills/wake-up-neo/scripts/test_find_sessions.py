@@ -1,17 +1,43 @@
 """Runnable with pytest or directly: python3 test_find_sessions.py"""
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
+import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypedDict
+from unittest.mock import patch
 
-from find_sessions import CLEAN_EXIT_BOOT_WINDOW_SECONDS, TAIL_BYTES, find_sessions
+from find_sessions import CLEAN_EXIT_BOOT_WINDOW_SECONDS, TAIL_BYTES, config_dir, find_sessions
 
 BOOT = 1_000_000.0
+MARK_HOOK: Path = Path(__file__).resolve().parents[3] / "scripts" / "unattended_mark.py"
 
 
-def write_session(config, sid, entries, mtime, prompts=1, cwd="/repo", text="", folder="-repo"):
+class Found(TypedDict):
+    session_id: str
+    unattended: str | None
+    command: str
+
+
+# find_sessions.py is not annotated, so its result gets a type here.
+FIND: Callable[[Path, float, float], list[Found]] = find_sessions
+
+
+def write_session(
+    config: Path,
+    sid: str,
+    entries: list[dict[str, str]],
+    mtime: float,
+    prompts: int = 1,
+    cwd: str = "/repo",
+    text: str = "",
+    folder: str = "-repo",
+) -> None:
     project = config / "projects" / folder
     project.mkdir(parents=True, exist_ok=True)
     path = project / f"{sid}.jsonl"
@@ -24,7 +50,7 @@ def write_session(config, sid, entries, mtime, prompts=1, cwd="/repo", text="", 
             history.write(json.dumps({"sessionId": sid, "display": f"prompt {n}", "timestamp": 1}) + "\n")
 
 
-def make_config(tmp):
+def make_config(tmp: str | Path) -> Path:
     config = Path(tmp)
     (config / "sessions").mkdir()
     (config / "history.jsonl").touch()
@@ -112,8 +138,88 @@ def test_a_session_with_several_transcripts_is_judged_by_its_newest_copy():
         assert all(s["command"] == f"cd /repo && claude --resume {s['session_id']}" for s in found)
 
 
+def test_a_recorded_marker_returns_with_the_session() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        config = make_config(tmp)
+        state = config / "iterm-unattended"
+        state.mkdir()
+        recorded: dict[str, bytes | None] = {
+            "worker": b"1",
+            "lead": b"agents",
+            "attended": None,
+            "empty": b"",
+            "other-value": b"0",
+            "trailing-newline": b"1\n",
+            "shell": b"1' ; touch /tmp/x ; '",
+            "not-text": b"\xff\xfe",
+        }
+        for age, (sid, marker) in enumerate(recorded.items()):
+            write_session(config, sid, [{"type": "system"}], BOOT - 3600 + age)
+            if marker is not None:
+                (state / sid).write_bytes(marker)
+        write_session(config, "unreadable", [{"type": "system"}], BOOT - 60)
+        (state / "unreadable").mkdir()
+
+        found = {s["session_id"]: s for s in FIND(config, BOOT, 14)}
+
+        assert set(found) == {*recorded, "unreadable"}
+        for sid, value in (("worker", "1"), ("lead", "agents")):
+            assert found[sid]["unattended"] == value
+            assert found[sid]["command"] == (
+                f"cd /repo && claude --resume {sid} "
+                f"""--settings '{{"env":{{"CCC_UNATTENDED":"{value}"}}}}'"""
+            )
+        for sid in set(found) - {"worker", "lead"}:
+            assert found[sid]["unattended"] is None, sid
+            assert found[sid]["command"] == f"cd /repo && claude --resume {sid}"
+
+
+def test_a_marker_does_not_change_which_copy_or_directory_is_used() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        config = make_config(tmp)
+        wt, wt_folder = "/repo/.claude/worktrees/wt", "-repo--claude-worktrees-wt"
+        entries = [{"type": "system"}]
+        write_session(config, "w", entries, BOOT - 7200, cwd=wt, folder=wt_folder)
+        write_session(config, "w", entries, BOOT - 600, prompts=0, cwd=wt)
+
+        (before,) = FIND(config, BOOT, 14)
+        (config / "iterm-unattended").mkdir()
+        (config / "iterm-unattended" / "w").write_text("1")
+        (after,) = FIND(config, BOOT, 14)
+
+        assert after["command"].startswith(before["command"] + " --settings ")
+        assert {**after, "unattended": None, "command": before["command"]} == before
+
+
+def test_the_hook_writes_where_the_search_reads() -> None:
+    for variable in (None, "", "custom"):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            env = {key: value for key, value in os.environ.items() if key != "CLAUDE_CONFIG_DIR"}
+            env |= {"HOME": tmp, "CCC_UNATTENDED": "1"}
+            if variable is not None:
+                env["CLAUDE_CONFIG_DIR"] = variable and str(home / variable)
+            (home / (variable or ".claude")).mkdir()
+            config = make_config(home / (variable or ".claude"))
+            write_session(config, "worker", [{"type": "system"}], BOOT - 60)
+            subprocess.run(
+                [sys.executable, str(MARK_HOOK)],
+                input=json.dumps({"session_id": "worker"}).encode(),
+                env=env,
+                cwd=tmp,
+                check=True,
+            )
+
+            with patch.dict(os.environ, env, clear=True):
+                assert config_dir() == config, variable
+                assert [s["unattended"] for s in FIND(config_dir(), BOOT, 14)] == ["1"], variable
+
+
 if __name__ == "__main__":
     test_only_killed_user_sessions_are_reported()
     test_a_session_resumes_from_the_project_it_was_launched_in()
     test_a_session_with_several_transcripts_is_judged_by_its_newest_copy()
+    test_a_recorded_marker_returns_with_the_session()
+    test_a_marker_does_not_change_which_copy_or_directory_is_used()
+    test_the_hook_writes_where_the_search_reads()
     print("ok")
