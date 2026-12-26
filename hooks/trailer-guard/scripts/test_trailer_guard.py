@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Final
 from unittest import mock
@@ -1290,14 +1291,55 @@ def test_known_limits_stay_where_they_are() -> None:
     assert runs("git commit -m 'a; git push'", push)
 
 
-if __name__ == "__main__":
+def test_a_stack_publish_judges_a_layer_already_on_a_remote() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_stack(tmp, lower=LEAKY)
+        commit(repo, "feat: upper clean\n\n" + SIGNOFF + "\n")
+        git(repo, "update-ref", "refs/remotes/origin/part-1", "part-1")
+        assert run_hook(repo, command="git push", event="PreToolUse") == (0, "")
+        code, err = run_hook(repo, command="gh stack submit", event="PreToolUse")
+        assert code == 2, err
+        assert "belongs to `part-1`" in err
+
+
+def run_all(tests: dict[str, Callable[[], None]]) -> int:
     failures = 0
-    for name, fn in sorted(globals().items()):
-        if name.startswith("test_") and callable(fn):
-            try:
-                fn()
-                print(f"ok   {name}")
-            except AssertionError as exc:
-                failures += 1
-                print(f"FAIL {name}: {exc}")
-    sys.exit(1 if failures else 0)
+    for name, test in sorted(tests.items()):
+        try:
+            test()
+            print(f"ok   {name}")
+        except (Exception, SystemExit) as exc:
+            failures += 1
+            print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+    return 1 if failures else 0
+
+
+def test_the_runner_reports_any_exception_and_goes_on() -> None:
+    def fails() -> None:
+        raise AssertionError("no")
+
+    def breaks() -> None:
+        raise KeyError("gone")
+
+    def exits() -> None:
+        sys.exit(0)
+
+    def passes() -> None:
+        pass
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = run_all({"a": fails, "b": breaks, "c": exits, "d": passes})
+    assert code == 1
+    assert out.getvalue().splitlines() == [
+        "FAIL a: AssertionError: no",
+        "FAIL b: KeyError: 'gone'",
+        "FAIL c: SystemExit: 0",
+        "ok   d",
+    ]
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert run_all({"c": passes}) == 0
+
+
+if __name__ == "__main__":
+    sys.exit(run_all({name: fn for name, fn in globals().items() if name.startswith("test_")}))
