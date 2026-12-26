@@ -18,6 +18,7 @@ from experiment import (
     slugify,
     to_csv,
 )
+from run_cli import run_cli
 
 FACTORS: Final = ["os=ubuntu,macos", "node=18,20", "cache=warm,cold"]
 
@@ -164,6 +165,44 @@ def test_covariates_ship_prefixed_so_analyze_never_ranks_them() -> None:
         factors, _, covariates = classify(header, [], [])
         assert covariates == ["cov_region"]
         assert "cov_region" not in factors
+
+
+def test_an_experiment_from_new_to_close() -> None:
+    with tempfile.TemporaryDirectory() as store:
+
+        def cli(*argv: str) -> str:
+            code, out, err = run_cli("experiment.py", "--store", store, *argv)
+            assert (code, err) == (0, ""), err
+            return out
+
+        assert cli("list") == f"{store}/ is empty\n"
+        factors = [part for spec in FACTORS for part in ("--factor", spec)]
+        out = cli("new", "Flaky lockfile", *factors, "--hypothesis", "node 18")
+        assert out.startswith(f"{store}/flaky-lockfile.json\n\n**Flaky lockfile**")
+        assert "Hypothesis: node 18" in out
+        assert "4 run(s) still open: 1, 2, 3, 4." in out
+        assert "Baselines not recorded" in cli("baseline", "flaky-lockfile", "--good", "pass")
+        assert "Baselines: good=pass, bad=fail" in cli(
+            "baseline", "flaky-lockfile", "--bad", "fail"
+        )
+        for run in "1234":
+            out = cli("record", "flaky-lockfile", "--run", run, "--result", "pass")
+        assert "Every row is in." in out
+        assert cli("show", "flaky-lockfile") == out
+        assert cli("csv", "flaky-lockfile").splitlines()[1] == "1,ubuntu,18,warm,pass"
+        assert "Verdict: innocent" in cli("close", "flaky-lockfile", "--verdict", "innocent")
+        with open(f"{store}/notes.txt", "w") as handle:
+            handle.write("not a journal")
+        assert cli("list") == (
+            "flaky-lockfile               closed   L4   4/4 runs done — Flaky lockfile\n"
+        )
+
+
+def test_cli_reports_a_missing_experiment() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        code, out, err = run_cli("experiment.py", "--store", store, "show", "nope")
+        assert (code, out) == (2, "")
+        assert err == f"error: no experiment 'nope' in {store}/ — `list` shows them\n"
 
 
 if __name__ == "__main__":

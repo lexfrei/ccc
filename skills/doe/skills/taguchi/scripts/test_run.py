@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
+from unittest import mock
 
 import experiment
 import run as runner
+from run_cli import run_cli
 
 
 def opened(store: str, repeats: int = 1, baselines: bool = True) -> experiment.State:
@@ -195,6 +198,61 @@ def test_redo_replaces_rather_than_adds() -> None:
         runner.main(["flaky-lockfile", "--cmd", "true", "--store", store, "--redo"])
         state = experiment.load("flaky-lockfile", store)
         assert [len(row["results"]) for row in state["runs"]] == [2, 2, 2, 2]
+
+
+def test_timeout_keeps_what_both_streams_said() -> None:
+    expired = subprocess.TimeoutExpired("bench", 1.5, output=b"out \xff", stderr=b" err")
+    with mock.patch.object(subprocess, "run", side_effect=expired):
+        code, output = runner.execute("bench", False, 1.5, None)
+    assert code is None
+    assert output == "out \ufffd err\n[timed out after 1.5s]"
+
+
+def test_cli_runs_what_is_open_and_then_nothing() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        experiment.save(experiment.record(opened(store), 1, ["pass"], []), store)
+        argv = ("flaky-lockfile", "--cmd", "true", "--store", store)
+        code, out, err = run_cli("run.py", *argv)
+        assert (code, err) == (0, "")
+        assert "sweep 1/1 run 2: pass" in out
+        assert "Every row is in." in out
+        code, out, err = run_cli("run.py", *argv)
+        assert (code, err) == (0, "")
+        assert out == "nothing left to run — every row has its results\n"
+
+
+def test_dry_run_prints_the_commands() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        opened(store, baselines=False)
+        code, out, err = run_cli(
+            "run.py", "flaky-lockfile", "--cmd", "bench {os} {node}", "--store", store, "--dry-run"
+        )
+        assert (code, err) == (0, "")
+        assert out == (
+            "sweep 1/1 run 1: bench ubuntu 18\n"
+            "sweep 1/1 run 2: bench ubuntu 20\n"
+            "sweep 1/1 run 3: bench macos 18\n"
+            "sweep 1/1 run 4: bench macos 20\n"
+        )
+        assert experiment.outstanding(experiment.load("flaky-lockfile", store)) == [1, 2, 3, 4]
+
+
+def test_only_reruns_the_named_row() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        state = opened(store)
+        for index in (1, 2, 3, 4):
+            experiment.record(state, index, ["pass"], [])
+        experiment.save(state, store)
+        runner.main(["flaky-lockfile", "--cmd", "false", "--store", store, "--only", "3"])
+        state = experiment.load("flaky-lockfile", store)
+        assert [row["results"] for row in state["runs"]] == [["pass"], ["pass"], ["fail"], ["pass"]]
+
+
+def test_cli_reports_a_missing_experiment() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        code, out, err = run_cli("run.py", "nope", "--cmd", "true", "--store", store)
+        assert (code, out) == (2, "")
+        assert err.startswith("error: no experiment 'nope'")
 
 
 if __name__ == "__main__":

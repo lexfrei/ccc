@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+import tempfile
 from typing import Final
 
 from analyze import (
@@ -15,6 +17,7 @@ from analyze import (
     read_outcomes,
     signal_to_noise,
 )
+from run_cli import Result, run_cli
 
 L4: Final[list[Row]] = [
     {"os": "ubuntu", "node": "18", "lockfile": "frozen"},
@@ -279,6 +282,134 @@ def test_table_means_are_not_exponents() -> None:
     report = analyze(rows, ["pool", "batch"], ["result"], [], None, None)
     assert "134217728" in report
     assert "e+0" not in report
+
+
+def report_on(text: str, *argv: str) -> Result:
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "results.csv")
+        with open(path, "w") as handle:
+            handle.write(text)
+        return run_cli("analyze.py", path, *argv)
+
+
+def refusal(text: str, *argv: str) -> str:
+    code, out, err = report_on(text, *argv)
+    assert (code, out) == (2, ""), out
+    return err
+
+
+def test_cli_prints_the_report() -> None:
+    code, out, err = report_on("run,os,result\n1,a,10\n2,a,12\n3,b,20\n4,b,22\n")
+    assert (code, err) == (0, "")
+    assert "| os | a: 11 | b: 21 | 10 | 0.346 |" in out
+    assert "Ranked by effect size: os." in out
+    assert "No repeats recorded" in out
+
+
+def test_cli_ranks_on_the_goal() -> None:
+    text = "os,y1,y2\na,10,12\na,10,12\nb,20,22\nb,20,22\n"
+    code, out, _ = report_on(text, "--goal", "minimize")
+    assert code == 0
+    assert "Noise floor: mean spread between repeats of the same run is 2." in out
+    assert "Predicted optimum: os=a." in out
+    assert (
+        "Indistinguishable from noise (p > 0.2), so free to set by cost or convenience: os" in out
+    )
+    code, out, _ = report_on(text, "--goal", "target=21")
+    assert code == 0
+    assert "Two-step answer for target=21" in out
+
+
+def test_cli_refuses_what_it_cannot_read() -> None:
+    sheet = "os,result\na,1\nb,2\n"
+    assert "no data rows" in refusal("os,result\n")
+    assert "column not in the CSV: nope" in refusal(sheet, "--outcome", "nope")
+    assert "no factor columns left" in refusal("run,result\n1,2\n")
+    assert "unknown goal: fastest" in refusal(sheet, "--goal", "fastest")
+    assert "pass --goal target=VALUE (got 'target')" in refusal(sheet, "--goal", "target")
+    assert "'2' is neither a number nor pass/fail" in refusal(sheet, "--outcome-type", "binary")
+    assert "'maybe' is neither a number nor pass/fail" in refusal("os,result\na,maybe\nb,2\n")
+
+
+def test_unknown_goal_has_no_ratio() -> None:
+    try:
+        signal_to_noise([1.0, 2.0], "fastest")
+    except ValueError as error:
+        assert "unknown goal: fastest" in str(error)
+        return
+    raise AssertionError("scored a goal that does not exist")
+
+
+def test_split_odds_need_a_mixed_outcome_and_a_varying_factor() -> None:
+    assert false_split_odds(L4, FACTORS, 0) is None
+    assert false_split_odds(L4, FACTORS, 4) is None
+    constant = [{**row, "arch": "arm"} for row in L4]
+    assert false_split_odds(constant, [*FACTORS, "arch"], 2) == false_split_odds(L4, FACTORS, 2)
+
+
+def test_likely_coincidence_is_worded_as_a_lead() -> None:
+    lead = analyze(rows_with(["pass", "pass", "fail", "fail"]), FACTORS, ["result"], [], None, None)
+    assert "treat the split as a lead" in lead
+    # All six failures in one of two groups of six: 2 * C(6, 6) / C(12, 6), about 0.002.
+    rows = [{"a": "12"[i // 6], "result": "pass" if i < 6 else "fail"} for i in range(12)]
+    solid = analyze(rows, ["a"], ["result"], [], None, None)
+    assert "A coincidence at that rate is unlikely" in solid
+
+
+def test_extreme_means_keep_the_exponent() -> None:
+    rows = [{"os": level, "result": value} for level, value in (("a", "2e13"), ("b", "0.00001"))]
+    report = analyze(rows, ["os"], ["result"], [], None, None)
+    assert "a: 2e+13" in report
+    assert "b: 1e-05" in report
+
+
+def test_innocent_covariate_is_only_reported() -> None:
+    rows = [
+        {**row, "cov_t": "xyyx"[i], "result": ("10", "11", "20", "21")[i]}
+        for i, row in enumerate(L4)
+    ]
+    report = analyze(rows, FACTORS, ["result"], ["cov_t"], None, None)
+    assert "Covariate `cov_t`: x=15.5, y=15.5 (spread 0)." in report
+    assert "hole in the balance" not in report
+
+
+def stability_sheet() -> list[Row]:
+    """One knob, eight runs around 100, and the loose level spreads wider."""
+    return [
+        {"seal": seal, "y1": str(100 - gap), "y2": str(100 + gap)}
+        for seal, gaps in (("tight", (1, 1.1, 1.2, 1.3)), ("loose", (5, 5.1, 5.2, 5.3)))
+        for gap in gaps
+    ]
+
+
+def test_nothing_steers_when_every_factor_moves_stability() -> None:
+    rows = stability_sheet()
+    report = analyze(rows, ["seal"], ["y1", "y2"], [], "target", 100.0)
+    assert "1. Stability: seal=tight" in report
+    assert "2. Steering: no knob left" in report
+    assert "nothing steers the mean for free" in report
+
+
+def test_no_knob_is_called_free_when_all_of_them_matter() -> None:
+    report = analyze(stability_sheet(), ["seal"], ["y1", "y2"], [], "minimize", None)
+    assert "Predicted optimum: seal=tight." in report
+    assert "Indistinguishable from noise" not in report
+
+
+def test_steering_search_is_capped() -> None:
+    knobs = [f"k{i}" for i in range(9)]
+    rows = [
+        {
+            **{knob: str((i * (j + 3) + j * j) % 5) for j, knob in enumerate(knobs)},
+            "y1": str(100 + (i * 7) % 11),
+            "y2": str(113 + (i * 5) % 13),
+        }
+        for i in range(25)
+    ]
+    report = analyze(rows, knobs, ["y1", "y2"], [], "target", 104.0)
+    steering = next(line for line in report.splitlines() if line.startswith("2. Steering"))
+    # Five levels a knob: six knobs are 15625 combinations, a seventh passes the cap.
+    assert steering.count("=") == 6
 
 
 if __name__ == "__main__":

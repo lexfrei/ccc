@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from itertools import combinations
 from typing import Final
 
-from arrays import TABLES, imbalance, parse
+from arrays import TABLES, imbalance, parse, verified
 from design import COVARIATE_PREFIX, assign, build, parse_spec, select
+from run_cli import run_cli
 
 SKILL: Final = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SKILL.md")
 
@@ -118,6 +120,62 @@ def test_factor_named_like_a_covariate_is_refused() -> None:
         assert COVARIATE_PREFIX in str(error)
         return
     raise AssertionError(f"accepted a factor named {COVARIATE_PREFIX}mode")
+
+
+def test_a_corrupted_table_does_not_load() -> None:
+    try:
+        verified({"BAD": "1 1\n1 2\n2 1\n2 1"})
+    except AssertionError as error:
+        assert "BAD is not pairwise balanced" in str(error)
+        return
+    raise AssertionError("loaded an unbalanced table")
+
+
+def test_an_unknown_array_is_refused() -> None:
+    try:
+        select({"a": ["1", "2"]}, "L5")
+    except ValueError as error:
+        assert "unknown array: L5" in str(error)
+        return
+    raise AssertionError("selected an array that does not exist")
+
+
+def test_cli_prints_the_sheet() -> None:
+    code, out, err = run_cli("design.py", "os=u|x,mac", "node=18,20", "lock=old,new")
+    assert (code, err) == (0, "")
+    assert out == (
+        "**L4** — 4 runs (full factorial: 8), columns os=A, node=B, lock=C\n"
+        "\n"
+        "| Run | os | node | lock | Result |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| 1 | u\\|x | 18 | old | |\n"
+        "| 2 | u\\|x | 20 | new | |\n"
+        "| 3 | mac | 18 | new | |\n"
+        "| 4 | mac | 20 | old | |\n"
+        "\n"
+        "Only 2.0x cheaper than the full factorial (8 runs). If a run is not genuinely "
+        "expensive, run the factorial instead and read the interactions directly.\n"
+    )
+
+
+def test_cli_names_the_dummy_treated_factors() -> None:
+    spec = ["gc=on,off", "pool=8,16,32", "batch=1,10,100", "kind=a,b,c"]
+    code, out, _ = run_cli("design.py", *spec)
+    assert code == 0
+    assert "Dummy-treated (2 levels in a 3-level column, first level repeated): gc." in out
+    assert "cheaper than the full factorial" not in out
+    code, out, _ = run_cli("design.py", *spec, "--json")
+    sheet = json.loads(out)
+    assert code == 0
+    assert sheet["array"] == "L9"
+    assert sheet["dummy_treated"] == ["gc"]
+    assert sheet["runs"][0] == {"gc": "on", "pool": "8", "batch": "1", "kind": "a"}
+
+
+def test_cli_reports_a_bad_spec() -> None:
+    code, out, err = run_cli("design.py", "a=1,1", "b=1,2", "c=1,2")
+    assert (code, out) == (2, "")
+    assert err == "error: duplicate level in factor: 'a=1,1'\n"
 
 
 if __name__ == "__main__":
