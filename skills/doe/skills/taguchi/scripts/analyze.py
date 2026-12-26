@@ -16,22 +16,63 @@ means over the whole array, the noise floor between repeats, S/N ratios in
 decibels, and the odds that a clean-looking split is coincidence.
 """
 
+from __future__ import annotations
+
 import argparse
 import csv
 import math
 import random
 import sys
 from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
+from typing import Final, Literal, NamedTuple
 
-FAIL_WORDS = {"fail", "failed", "bad", "broken", "red", "no", "false", "0"}
-PASS_WORDS = {"pass", "passed", "ok", "good", "green", "yes", "true", "1"}
-BINARY_WORDS = FAIL_WORDS | PASS_WORDS
-OUTCOME_HINTS = ("result", "outcome", "y", "value", "latency", "time", "duration")
-COVARIATE_PREFIX = "cov_"
+FAIL_WORDS: Final = {"fail", "failed", "bad", "broken", "red", "no", "false", "0"}
+PASS_WORDS: Final = {"pass", "passed", "ok", "good", "green", "yes", "true", "1"}
+BINARY_WORDS: Final = FAIL_WORDS | PASS_WORDS
+OUTCOME_HINTS: Final = ("result", "outcome", "y", "value", "latency", "time", "duration")
+COVARIATE_PREFIX: Final = "cov_"
+
+Row = dict[str, str]
+# Failure flags or measurements; None marks a run that measured nothing.
+Repeats = list["float | None"]
+OutcomeType = Literal["auto", "binary", "numeric"]
 
 
-def read_rows(path):
+class Columns(NamedTuple):
+    factors: list[str]
+    outcomes: list[str]
+    covariates: list[str]
+
+
+class Effect(NamedTuple):
+    delta: float
+    factor: str
+    means: dict[str, float]
+    p_value: float
+
+
+class Prediction(NamedTuple):
+    miss: float
+    mean: float
+    levels: dict[str, str]
+
+
+class Goal(NamedTuple):
+    name: str | None
+    target: float | None
+
+
+class Arguments(argparse.Namespace):
+    csv: str
+    outcome: list[str]
+    covariate: list[str]
+    goal: str | None
+    outcome_type: OutcomeType
+
+
+def read_rows(path: str) -> list[Row]:
     with open(path, newline="") as handle:
         rows = [
             {(k or "").strip(): (v or "").strip() for k, v in row.items()}
@@ -42,49 +83,41 @@ def read_rows(path):
     return rows
 
 
-def classify(columns, outcomes, covariates):
+def classify(columns: Sequence[str], outcomes: Sequence[str], covariates: Sequence[str]) -> Columns:
     """Split the header into factor, outcome and covariate columns.
 
     A `cov_` prefix marks a covariate — that is what `experiment.py csv`
     emits, because a column nobody could set is not a factor and ranking it
     as one invents a suspect the array never controlled.
     """
-    covariates = list(covariates) + [
-        c
-        for c in columns
-        if c.lower().startswith(COVARIATE_PREFIX) and c not in covariates
+    covariates = [
+        *covariates,
+        *(c for c in columns if c.lower().startswith(COVARIATE_PREFIX) and c not in covariates),
     ]
-    if not outcomes:
-        outcomes = [
-            c
-            for c in columns
-            if c.lower().split("_")[0].rstrip("0123456789") in OUTCOME_HINTS
-        ]
+    outcomes = list(outcomes) or [
+        c for c in columns if c.lower().split("_")[0].rstrip("0123456789") in OUTCOME_HINTS
+    ]
     missing = [c for c in outcomes + covariates if c not in columns]
     if missing:
         raise ValueError(f"column not in the CSV: {', '.join(missing)}")
     if not outcomes:
-        raise ValueError(
-            "no outcome column found — name it `result` or pass --outcome"
-        )
+        raise ValueError("no outcome column found — name it `result` or pass --outcome")
     factors = [
-        c
-        for c in columns
-        if c not in outcomes and c not in covariates and c.lower() != "run"
+        c for c in columns if c not in outcomes and c not in covariates and c.lower() != "run"
     ]
     if not factors:
         raise ValueError("no factor columns left after removing outcomes")
-    return factors, outcomes, covariates
+    return Columns(factors, outcomes, covariates)
 
 
-def to_number(text):
+def to_number(text: str) -> float | None:
     try:
         return float(text)
     except ValueError:
         return None
 
 
-def is_binary(rows, outcomes, forced="auto"):
+def is_binary(rows: Sequence[Row], outcomes: Sequence[str], forced: OutcomeType = "auto") -> bool:
     """True when every recorded outcome is a pass/fail word.
 
     `forced` settles the one case the data cannot: a measurement that happens
@@ -102,7 +135,7 @@ def is_binary(rows, outcomes, forced="auto"):
     return bool(cells) and all(v.lower() in BINARY_WORDS for v in cells)
 
 
-def read_outcomes(row, outcomes, numeric=None):
+def read_outcomes(row: Row, outcomes: Sequence[str], numeric: bool | None = None) -> Repeats | None:
     """Per-run repeats, as failure flags in binary mode and as numbers in
     numeric mode. In numeric mode a pass/fail word becomes None: the run
     produced no measurement, which is data about the levels, not a number."""
@@ -111,15 +144,13 @@ def read_outcomes(row, outcomes, numeric=None):
         return None
     if numeric is None:
         numeric = not all(v.lower() in BINARY_WORDS for v in raw)
-    values = []
+    values: Repeats = []
     for value in raw:
         word = value.lower()
         number = to_number(value)
         if not numeric:
             if word not in BINARY_WORDS:
-                raise ValueError(
-                    f"outcome {value!r} is neither a number nor pass/fail"
-                )
+                raise ValueError(f"outcome {value!r} is neither a number nor pass/fail")
             values.append(1.0 if word in FAIL_WORDS else 0.0)
         elif number is not None:
             values.append(number)
@@ -130,11 +161,11 @@ def read_outcomes(row, outcomes, numeric=None):
     return values
 
 
-def _cell(value):
-    return str(value).replace("\\", "\\\\").replace("|", "\\|")
+def _cell(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("|", "\\|")
 
 
-def _num(value):
+def _num(value: float) -> str:
     """Fixed point, because 1.34e+08 is a mean nobody can act on.
 
     %g flips to an exponent once the value passes its precision, which is the
@@ -146,29 +177,27 @@ def _num(value):
     return f"{value:.4f}".rstrip("0").rstrip(".")
 
 
-def censored_report(rows, factors, censored, n):
+def censored_report(
+    rows: Sequence[Row], factors: Sequence[str], censored: Sequence[bool]
+) -> list[str]:
     """Which levels the runs that produced no measurement are sitting on."""
     lines = [
-        f"**{sum(censored)} of {n} runs produced no measurement** — they failed, "
+        f"**{sum(censored)} of {len(rows)} runs produced no measurement** — they failed, "
         "timed out or were disqualified. That is data, not a gap: the levels "
         "they share are the ones driving the failure.\n",
         "| Factor | failure rate per level | Δ | p |",
         "| --- | --- | --- | --- |",
     ]
     scores = [1.0 if flag else 0.0 for flag in censored]
-    ranked = []
-    for factor in factors:
-        means = level_means(rows, factor, scores)
-        delta = max(means.values()) - min(means.values())
-        p_value = permutation_p(rows, factor, scores)
-        ranked.append((delta, factor))
+    effects = measure_effects(rows, factors, scores)
+    for delta, factor, means, p_value in effects:
         cells = ", ".join(f"{_cell(lv)}: {_num(value)}" for lv, value in means.items())
         lines.append(f"| {_cell(factor)} | {cells} | {_num(delta)} | {p_value:.3f} |")
-    ranked.sort(reverse=True)
+    ranked = sorted(effects, reverse=True, key=lambda effect: (effect.delta, effect.factor))
     lines.append("")
     lines.append(
         "Ranked by how strongly a level predicts failure: "
-        + ", ".join(f for _, f in ranked)
+        + ", ".join(effect.factor for effect in ranked)
         + "."
     )
     lines.append(
@@ -181,7 +210,7 @@ def censored_report(rows, factors, censored, n):
     return lines
 
 
-def signal_to_noise(values, goal):
+def signal_to_noise(values: Sequence[float], goal: str) -> float:
     """Taguchi S/N in decibels; higher is better for every goal.
 
     The target ratio is nominal-the-best, mean over variance, and it is blind
@@ -209,43 +238,55 @@ def signal_to_noise(values, goal):
     raise ValueError(f"unknown goal: {goal}")
 
 
-def level_means(rows, factor, scores):
+def level_means(rows: Sequence[Row], factor: str, scores: Sequence[float]) -> dict[str, float]:
     """Level means, kept in level order — numeric when the values are numbers."""
-    per_level = defaultdict(list)
-    for row, score in zip(rows, scores):
-        per_level[row[factor]].append(score)
+    per_level: defaultdict[str, list[float]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        per_level[row[factor]].append(scores[i])
     keys = list(per_level)
-    numbers = [to_number(k) for k in keys]
-    if all(n is not None for n in numbers):
-        keys = [k for _, k in sorted(zip(numbers, keys))]
+    if all(to_number(k) is not None for k in keys):
+        keys.sort(key=lambda k: (float(k), k))
     return {lv: sum(per_level[lv]) / len(per_level[lv]) for lv in keys}
 
 
-PERMUTATIONS = 2000
+PERMUTATIONS: Final = 2000
 
 
-def permutation_p(rows, factor, scores, seed=0):
+def spread(means: Mapping[str, float]) -> float:
+    return max(means.values()) - min(means.values())
+
+
+def permutation_p(
+    rows: Sequence[Row], factor: str, scores: Sequence[float], seed: int = 0
+) -> float:
     """How often a random relabelling beats the observed delta.
 
     The array is balanced, so shuffling the outcomes across runs is the exact
     null: any delta the shuffle reproduces was never evidence. Deterministic
     by seed, so two analyses of the same CSV agree.
     """
-    observed = max(level_means(rows, factor, scores).values()) - min(
-        level_means(rows, factor, scores).values()
-    )
+    observed = spread(level_means(rows, factor, scores))
     rnd = random.Random(seed)
     pool = list(scores)
     hits = 0
     for _ in range(PERMUTATIONS):
         rnd.shuffle(pool)
-        means = level_means(rows, factor, pool)
-        if max(means.values()) - min(means.values()) >= observed - 1e-12:
+        if spread(level_means(rows, factor, pool)) >= observed - 1e-12:
             hits += 1
     return (hits + 1) / (PERMUTATIONS + 1)
 
 
-def false_split_odds(rows, factors, fired):
+def measure_effects(
+    rows: Sequence[Row], factors: Sequence[str], scores: Sequence[float]
+) -> list[Effect]:
+    effects: list[Effect] = []
+    for factor in factors:
+        means = level_means(rows, factor, scores)
+        effects.append(Effect(spread(means), factor, means, permutation_p(rows, factor, scores)))
+    return effects
+
+
+def false_split_odds(rows: Sequence[Row], factors: Sequence[str], fired: int) -> float | None:
     """Expected number of innocent factors showing a clean split by chance.
 
     With k failures spread at random over N balanced runs, one factor level
@@ -258,24 +299,22 @@ def false_split_odds(rows, factors, fired):
         return None
     expected = 0.0
     for factor in factors:
-        counts = defaultdict(int)
+        counts: defaultdict[str, int] = defaultdict(int)
         for row in rows:
             counts[row[factor]] += 1
         sizes = list(counts.values())
         if len(sizes) < 2:
             continue
         expected += sum(
-            math.comb(size, fired) / math.comb(n, fired)
-            for size in sizes
-            if size >= fired
+            math.comb(size, fired) / math.comb(n, fired) for size in sizes if size >= fired
         )
     return expected
 
 
-FLAT_P = 0.2
-STEER_COMBOS = 20000
+FLAT_P: Final = 0.2
+STEER_COMBOS: Final = 20000
 
-NEXT_CONFIRMATION = (
+NEXT_CONFIRMATION: Final = (
     "Next: run the predicted optimum as a confirmation. Matching or "
     "beating the best array row ends it; falling clearly short means "
     "additivity broke — run the full factorial on the two highest-Δ "
@@ -283,7 +322,21 @@ NEXT_CONFIRMATION = (
 )
 
 
-def steer_to_target(rows, factors, ranked, per_run, target):
+def best_level(means: Mapping[str, float]) -> str:
+    return max(means, key=lambda level: means[level])
+
+
+def assignment(factors: Iterable[str], levels: Mapping[str, str]) -> str:
+    return ", ".join(f"{factor}={levels[factor]}" for factor in factors)
+
+
+def steer_to_target(
+    rows: Sequence[Row],
+    factors: Sequence[str],
+    ranked: Sequence[Effect],
+    per_run: Sequence[Sequence[float]],
+    target: float,
+) -> list[str]:
     """The two-step answer for a nominal-the-best goal.
 
     Step one sets every factor that moves S/N — stability — to its best level.
@@ -296,59 +349,41 @@ def steer_to_target(rows, factors, ranked, per_run, target):
     run_means = [sum(v) / len(v) for v in per_run]
     grand = sum(run_means) / len(run_means)
     mean_effects = {f: level_means(rows, f, run_means) for f in factors}
-    best_sn = {
-        factor: max(means.items(), key=lambda item: item[1])[0]
-        for _, factor, means, _ in ranked
-    }
-    flat = [factor for _, factor, _, p_value in ranked if p_value > FLAT_P]
-    flat.sort(
-        key=lambda f: max(mean_effects[f].values()) - min(mean_effects[f].values()),
-        reverse=True,
-    )
+    best_sn = {effect.factor: best_level(effect.means) for effect in ranked}
+    flat = [effect.factor for effect in ranked if effect.p_value > FLAT_P]
+    flat.sort(key=lambda f: spread(mean_effects[f]), reverse=True)
 
     # Search the flat knobs exhaustively; an array holds few enough of them
     # that this is a handful of combinations, and the cap keeps a hand-written
     # CSV with many columns from turning it into a sweep.
-    steering, combos = [], 1
+    steering: list[str] = []
+    combos = 1
     for factor in flat:
         if combos * len(mean_effects[factor]) > STEER_COMBOS:
             break
         steering.append(factor)
         combos *= len(mean_effects[factor])
 
-    best = None
-    for levels in product(*(list(mean_effects[f]) for f in steering)):
-        trial = dict(best_sn)
-        trial.update(zip(steering, levels))
-        predicted = grand + sum(
-            mean_effects[factor][level] - grand for factor, level in trial.items()
-        )
-        miss = abs(predicted - target)
-        if best is None or miss < best[0]:
-            best = (miss, predicted, trial)
-    miss, predicted, choice = best
+    def predict(levels: Sequence[str]) -> Prediction:
+        trial = {**best_sn, **{factor: levels[i] for i, factor in enumerate(steering)}}
+        mean = grand + sum(mean_effects[factor][level] - grand for factor, level in trial.items())
+        return Prediction(abs(mean - target), mean, trial)
 
+    combinations = product(*(list(mean_effects[f]) for f in steering))
+    miss, predicted, choice = min(map(predict, combinations), key=lambda best: best.miss)
     stable = [f for f in factors if f not in steering]
     lines = [
         f"Two-step answer for target={_num(target)} — stability first, mean second: "
         "a knob that steers the mean and moves S/N as well bakes the noise in.\n",
         "1. Stability: "
-        + (
-            ", ".join(f"{f}={choice[f]}" for f in stable)
-            if stable
-            else "nothing — every factor is flat on S/N"
-        )
+        + (assignment(stable, choice) if stable else "nothing — every factor is flat on S/N")
         + " — highest-S/N level of each.",
         "2. Steering: "
-        + (
-            ", ".join(f"{f}={choice[f]}" for f in steering)
-            if steering
-            else "no knob left"
-        )
+        + (assignment(steering, choice) if steering else "no knob left")
         + f" — flat on S/N (p > {FLAT_P}), so these move the mean at no cost in "
         "stability; set to land on the target.\n",
         "Predicted optimum: "
-        + ", ".join(f"{f}={choice[f]}" for f in factors)
+        + assignment(factors, choice)
         + f" — predicted mean {_num(predicted)} against a target of {_num(target)} "
         f"(miss {_num(miss)}). It is usually not a row of the array — the array "
         "sampled, the analysis extrapolated.",
@@ -371,204 +406,230 @@ def steer_to_target(rows, factors, ranked, per_run, target):
     return lines
 
 
-def noise_floor(per_run):
+def noise_floor(per_run: Sequence[Sequence[float]]) -> float | None:
     spreads = [max(v) - min(v) for v in per_run if len(v) > 1]
     return sum(spreads) / len(spreads) if spreads else None
 
 
-def analyze(rows, factors, outcomes, covariates, goal, target, outcome_type="auto"):
-    if goal == "target" and target is None:
-        raise ValueError(
-            "target mode steers onto a number — pass --goal target=VALUE"
-        )
-    binary = is_binary(rows, outcomes, outcome_type)
-    raw_runs = []
+def read_runs(rows: Sequence[Row], outcomes: Sequence[str], binary: bool) -> list[Repeats]:
+    runs: list[Repeats] = []
     for i, row in enumerate(rows, 1):
         values = read_outcomes(row, outcomes, numeric=not binary)
         if values is None:
             raise ValueError(f"run {i} has no outcome recorded — finish the array")
-        raw_runs.append(values)
+        runs.append(values)
+    return runs
 
-    censored = [any(value is None for value in values) for values in raw_runs]
-    lines = []
-    n = len(rows)
+
+def failure_summary(fired: int, n: int, goal: str | None) -> list[str]:
+    lines = [f"Binary outcome: {fired} of {n} runs failed.\n"]
+    if fired == 0:
+        lines.append(
+            "**Nothing failed anywhere in the array.** The array cannot rank "
+            "what never happened. Either no listed factor drives the bug, the "
+            "levels are not extreme enough, or the repro needs repeats "
+            "(N >= ln(0.05)/ln(1-p)). Re-check the known-bad baseline before "
+            "spending another array.\n"
+        )
+    elif fired == n:
+        lines.append(
+            "**Everything failed.** Either a factor outside the list drives "
+            "the bug, or what you called the innocent level is not innocent. "
+            "Re-check the known-good baseline before spending another array.\n"
+        )
+    if goal:
+        lines.append(
+            "`--goal` optimizes an S/N ratio over a measured number, and "
+            "this sheet recorded pass/fail: the table below is failure rate "
+            "per level — lower is better — and no optimum is predicted from "
+            "it. Taking the best level off a failure-rate table recommends "
+            "the level holding the failures, and on an all-passed or "
+            "all-failed sheet there is nothing to recommend at all. Re-run "
+            "with a numeric outcome (`run.py --metric ...`) to rank levels "
+            "by how good they are rather than by how often they broke.\n"
+        )
+    return lines
+
+
+def signal_table(
+    per_run: Sequence[Sequence[float]], scores: Sequence[float], goal: str
+) -> list[str]:
+    lines = [
+        f"S/N ratio per run ({goal}, higher is better):\n",
+        "| Run | repeats | S/N (dB) |",
+        "| --- | --- | --- |",
+    ]
+    for i, values in enumerate(per_run):
+        shown = ", ".join(f"{v:g}" for v in values)
+        lines.append(f"| {i + 1} | {shown} | {scores[i]:.2f} |")
+    lines.append("")
+    return lines
+
+
+def noise_summary(per_run: Sequence[Sequence[float]]) -> str:
+    floor = noise_floor(per_run)
+    if floor is None:
+        return (
+            "No repeats recorded, so there is no noise floor to compare "
+            "deltas against — a small delta may be pure measurement noise.\n"
+        )
+    return (
+        f"Noise floor: mean spread between repeats of the same run is "
+        f"{_num(floor)}. A delta below that separates nothing.\n"
+    )
+
+
+def effects_table(effects: Sequence[Effect], unit: str) -> list[str]:
+    width = max(len(effect.means) for effect in effects)
+    lines = [
+        f"Main effects ({unit}):\n",
+        "| Factor | " + " | ".join(f"level {i}" for i in range(1, width + 1)) + " | Δ | p |",
+        "| --- | " + " | ".join("---" for _ in range(width + 2)) + " |",
+    ]
+    for delta, factor, means, p_value in effects:
+        cells = [f"{_cell(lv)}: {_num(value)}" for lv, value in means.items()]
+        cells += [""] * (width - len(cells))
+        lines.append(
+            f"| {_cell(factor)} | " + " | ".join(cells) + f" | {_num(delta)} | {p_value:.3f} |"
+        )
+    lines.append("")
+    expected_lucky = 0.05 * len(effects)
+    lines.append(
+        f"`p` is a permutation test: the share of random relabellings of the same "
+        f"outcomes that produce a delta this large. With {len(effects)} factors, "
+        f"about {expected_lucky:.1f} of them are expected to land under p=0.05 by "
+        "luck alone, so a small p ranks suspects — it does not convict one.\n"
+    )
+    return lines
+
+
+def split_report(
+    rows: Sequence[Row], factors: Sequence[str], ranked: Sequence[Effect], fired: int
+) -> list[str]:
+    """Factors with one level holding every failure, and the odds of such luck."""
+    lines: list[str] = []
+    for effect in ranked:
+        guilty = [level for level, rate in effect.means.items() if rate > 0]
+        if len(guilty) == 1:
+            lines.append(f"Clean split: every failure sits at **{effect.factor}={guilty[0]}**.")
+    odds = false_split_odds(rows, factors, fired)
+    if odds is not None and lines:
+        lines.append(
+            f"With {fired} failures over {len(rows)} runs and {len(factors)} "
+            f"factors, chance alone produces about {odds:.2f} clean splits. "
+            + (
+                "That is comparable to what you are seeing — treat the split "
+                "as a lead, not a verdict, and let the confirmation runs decide."
+                if odds >= 0.5
+                else "A coincidence at that rate is unlikely, but the "
+                "confirmation runs still decide."
+            )
+        )
+    lines.append("")
+    return lines
+
+
+def covariate_report(
+    rows: Sequence[Row], covariate: str, scores: Sequence[float], biggest: float
+) -> list[str]:
+    groups: defaultdict[str, list[float]] = defaultdict(list)
+    for i, row in enumerate(rows):
+        groups[row[covariate]].append(scores[i])
+    means = {k: sum(v) / len(v) for k, v in sorted(groups.items())}
+    lines = [
+        f"Covariate `{covariate}`: "
+        + ", ".join(f"{k}={_num(v)}" for k, v in means.items())
+        + f" (spread {_num(spread(means))})."
+    ]
+    if spread(means) >= biggest * 0.5:
+        lines.append(
+            "  It tracks the outcome about as strongly as the ranked factors "
+            "do — a hole in the balance the array guarantees only for assigned "
+            "columns. Find a way to set it and rerun before believing any "
+            "verdict."
+        )
+    return lines
+
+
+def optimum_report(ranked: Sequence[Effect]) -> list[str]:
+    optimum = {effect.factor: best_level(effect.means) for effect in ranked}
+    lines = [
+        "Predicted optimum: "
+        + assignment(optimum, optimum)
+        + ". It is usually not a row of the array — the array sampled, the "
+        "analysis extrapolated."
+    ]
+    flat = [effect.factor for effect in ranked if effect.p_value > FLAT_P]
+    if flat:
+        lines.append(
+            f"Indistinguishable from noise (p > {FLAT_P}), so free to set by "
+            "cost or convenience: " + ", ".join(flat) + "."
+        )
+    return lines
+
+
+def analyze(
+    rows: Sequence[Row],
+    factors: Sequence[str],
+    outcomes: Sequence[str],
+    covariates: Sequence[str],
+    goal: str | None,
+    target: float | None,
+    outcome_type: OutcomeType = "auto",
+) -> str:
+    if goal == "target" and target is None:
+        raise ValueError("target mode steers onto a number — pass --goal target=VALUE")
+    binary = is_binary(rows, outcomes, outcome_type)
+    runs = read_runs(rows, outcomes, binary)
+    censored = [any(value is None for value in values) for values in runs]
+    lines: list[str] = []
 
     if any(censored):
-        lines.extend(censored_report(rows, factors, censored, n))
-        if sum(censored) > n - 4:
+        lines.extend(censored_report(rows, factors, censored))
+        if sum(censored) > len(rows) - 4:
             lines.append(
                 "Too few rows measured anything for a main-effects pass on the "
                 "survivors. Tighten the levels and run the array again."
             )
             return "\n".join(lines)
-        keep = [i for i, flag in enumerate(censored) if not flag]
-        rows = [rows[i] for i in keep]
-        raw_runs = [[v for v in raw_runs[i] if v is not None] for i in keep]
-
-    per_run = raw_runs
-    n = len(rows)
+        rows = [row for i, row in enumerate(rows) if not censored[i]]
+        runs = [values for i, values in enumerate(runs) if not censored[i]]
+    per_run = [[value for value in values if value is not None] for values in runs]
 
     if binary:
-        fired = sum(1 for v in per_run if max(v) == 1.0)
-        lines.append(f"Binary outcome: {fired} of {n} runs failed.\n")
-        if fired == 0:
-            lines.append(
-                "**Nothing failed anywhere in the array.** The array cannot rank "
-                "what never happened. Either no listed factor drives the bug, the "
-                "levels are not extreme enough, or the repro needs repeats "
-                "(N >= ln(0.05)/ln(1-p)). Re-check the known-bad baseline before "
-                "spending another array.\n"
-            )
-        elif fired == n:
-            lines.append(
-                "**Everything failed.** Either a factor outside the list drives "
-                "the bug, or what you called the innocent level is not innocent. "
-                "Re-check the known-good baseline before spending another array.\n"
-            )
-        scores = [max(v) for v in per_run]
-        if goal:
-            lines.append(
-                "`--goal` optimizes an S/N ratio over a measured number, and "
-                "this sheet recorded pass/fail: the table below is failure rate "
-                "per level — lower is better — and no optimum is predicted from "
-                "it. Taking the best level off a failure-rate table recommends "
-                "the level holding the failures, and on an all-passed or "
-                "all-failed sheet there is nothing to recommend at all. Re-run "
-                "with a numeric outcome (`run.py --metric ...`) to rank levels "
-                "by how good they are rather than by how often they broke.\n"
-            )
-            goal = None
+        unit = "failure rate"
+        scores = [max(values) for values in per_run]
+        fired = sum(1 for score in scores if score == 1.0)
+        lines.extend(failure_summary(fired, len(rows), goal))
+        goal = None
     else:
-        scores = None
         if goal:
-            scores = [signal_to_noise(v, goal) for v in per_run]
-            lines.append(f"S/N ratio per run ({goal}, higher is better):\n")
-            lines.append("| Run | repeats | S/N (dB) |")
-            lines.append("| --- | --- | --- |")
-            for i, (values, sn) in enumerate(zip(per_run, scores), 1):
-                shown = ", ".join(f"{v:g}" for v in values)
-                lines.append(f"| {i} | {shown} | {sn:.2f} |")
-            lines.append("")
+            unit = "S/N (dB)"
+            scores = [signal_to_noise(values, goal) for values in per_run]
+            lines.extend(signal_table(per_run, scores, goal))
         else:
-            scores = [sum(v) / len(v) for v in per_run]
-        floor = noise_floor(per_run)
-        if floor is not None:
-            lines.append(
-                f"Noise floor: mean spread between repeats of the same run is "
-                f"{_num(floor)}. A delta below that separates nothing.\n"
-            )
-        else:
-            lines.append(
-                "No repeats recorded, so there is no noise floor to compare "
-                "deltas against — a small delta may be pure measurement noise.\n"
-            )
+            unit = "mean outcome"
+            scores = [sum(values) / len(values) for values in per_run]
+        lines.append(noise_summary(per_run))
 
-    unit = "failure rate" if binary else ("S/N (dB)" if goal else "mean outcome")
-    ranked = []
-    for factor in factors:
-        means = level_means(rows, factor, scores)
-        delta = max(means.values()) - min(means.values())
-        p_value = permutation_p(rows, factor, scores)
-        ranked.append((delta, factor, means, p_value))
-    width = max(len(means) for _, _, means, _ in ranked)
-    lines.append(f"Main effects ({unit}):\n")
-    lines.append(
-        "| Factor | "
-        + " | ".join(f"level {i}" for i in range(1, width + 1))
-        + " | Δ | p |"
-    )
-    lines.append("| --- | " + " | ".join("---" for _ in range(width + 2)) + " |")
-    for delta, factor, means, p_value in ranked:
-        cells = [f"{_cell(lv)}: {_num(value)}" for lv, value in means.items()]
-        cells += [""] * (width - len(cells))
-        lines.append(
-            f"| {_cell(factor)} | "
-            + " | ".join(cells)
-            + f" | {_num(delta)} | {p_value:.3f} |"
-        )
-    lines.append("")
-    expected_lucky = 0.05 * len(factors)
-    lines.append(
-        f"`p` is a permutation test: the share of random relabellings of the same "
-        f"outcomes that produce a delta this large. With {len(factors)} factors, "
-        f"about {expected_lucky:.1f} of them are expected to land under p=0.05 by "
-        "luck alone, so a small p ranks suspects — it does not convict one.\n"
-    )
-
-    ranked.sort(reverse=True, key=lambda item: item[0])
-    lines.append(
-        "Ranked by effect size: " + ", ".join(f for _, f, _, _ in ranked) + ".\n"
-    )
+    effects = measure_effects(rows, factors, scores)
+    lines.extend(effects_table(effects, unit))
+    ranked = sorted(effects, reverse=True, key=lambda effect: effect.delta)
+    lines.append("Ranked by effect size: " + ", ".join(e.factor for e in ranked) + ".\n")
 
     if binary:
-        fired = sum(scores)
-        clean = [
-            (factor, means)
-            for _, factor, means, _ in ranked
-            if sum(1 for v in means.values() if v > 0) == 1 and fired > 0
-        ]
-        for factor, means in clean:
-            guilty = [lv for lv, v in means.items() if v > 0][0]
-            lines.append(
-                f"Clean split: every failure sits at **{factor}={guilty}**."
-            )
-        odds = false_split_odds(rows, factors, int(fired))
-        if odds is not None and clean:
-            lines.append(
-                f"With {int(fired)} failures over {n} runs and {len(factors)} "
-                f"factors, chance alone produces about {odds:.2f} clean splits. "
-                + (
-                    "That is comparable to what you are seeing — treat the split "
-                    "as a lead, not a verdict, and let the confirmation runs decide."
-                    if odds >= 0.5
-                    else "A coincidence at that rate is unlikely, but the "
-                    "confirmation runs still decide."
-                )
-            )
-        lines.append("")
+        lines.extend(split_report(rows, factors, ranked, fired))
 
     for covariate in covariates:
-        groups = defaultdict(list)
-        for row, score in zip(rows, scores):
-            groups[row[covariate]].append(score)
-        means = {k: sum(v) / len(v) for k, v in sorted(groups.items())}
-        spread = max(means.values()) - min(means.values())
-        biggest = max(delta for delta, _, _, _ in ranked)
-        lines.append(
-            f"Covariate `{covariate}`: "
-            + ", ".join(f"{k}={_num(v)}" for k, v in means.items())
-            + f" (spread {_num(spread)})."
-        )
-        if spread >= biggest * 0.5:
-            lines.append(
-                f"  It tracks the outcome about as strongly as the ranked factors "
-                "do — a hole in the balance the array guarantees only for assigned "
-                "columns. Find a way to set it and rerun before believing any "
-                "verdict."
-            )
+        lines.extend(covariate_report(rows, covariate, scores, max(e.delta for e in ranked)))
     if covariates:
         lines.append("")
 
-    if goal == "target":
+    if goal == "target" and target is not None:
         lines.extend(steer_to_target(rows, factors, ranked, per_run, target))
         lines.append(NEXT_CONFIRMATION)
     elif goal:
-        optimum = {
-            factor: max(means.items(), key=lambda item: item[1])[0]
-            for _, factor, means, _ in ranked
-        }
-        flat = [factor for _, factor, _, p_value in ranked if p_value > FLAT_P]
-        lines.append(
-            "Predicted optimum: "
-            + ", ".join(f"{k}={v}" for k, v in optimum.items())
-            + ". It is usually not a row of the array — the array sampled, the "
-            "analysis extrapolated."
-        )
-        if flat:
-            lines.append(
-                f"Indistinguishable from noise (p > {FLAT_P}), so free to set by "
-                "cost or convenience: " + ", ".join(flat) + "."
-            )
+        lines.extend(optimum_report(ranked))
         lines.append(NEXT_CONFIRMATION)
     else:
         lines.append(
@@ -580,14 +641,26 @@ def analyze(rows, factors, outcomes, covariates, goal, target, outcome_type="aut
     return "\n".join(lines)
 
 
-def main(argv):
+def parse_goal(text: str | None) -> Goal:
+    if text and text.startswith("target"):
+        _, _, value = text.partition("=")
+        target = to_number(value)
+        if target is None:
+            raise ValueError(
+                f"target mode steers onto a number — pass --goal target=VALUE (got {text!r})"
+            )
+        return Goal("target", target)
+    if text and text not in ("minimize", "maximize"):
+        raise ValueError(f"unknown goal: {text}")
+    return Goal(text, None)
+
+
+def main(argv: Sequence[str]) -> None:
     parser = argparse.ArgumentParser(
         description="Main-effects and S/N analysis of a Taguchi run sheet."
     )
     parser.add_argument("csv", help="results CSV, one row per run")
-    parser.add_argument(
-        "--outcome", action="append", default=[], help="outcome column; repeatable"
-    )
+    parser.add_argument("--outcome", action="append", default=[], help="outcome column; repeatable")
     parser.add_argument(
         "--covariate", action="append", default=[], help="covariate column; repeatable"
     )
@@ -602,28 +675,12 @@ def main(argv):
         help="auto reads 0/1 as pass/fail; force numeric for a measurement "
         "whose values happen to be only 0 and 1",
     )
-    opts = parser.parse_args(argv)
+    opts = parser.parse_args(argv, namespace=Arguments())
 
-    goal, target = opts.goal, None
-    if goal and goal.startswith("target"):
-        _, _, value = goal.partition("=")
-        target = to_number(value)
-        if target is None:
-            raise ValueError(
-                "target mode steers onto a number — pass --goal target=VALUE "
-                f"(got {opts.goal!r})"
-            )
-        goal = "target"
-    if goal and goal not in ("minimize", "maximize", "target"):
-        raise ValueError(f"unknown goal: {opts.goal}")
-
+    goal = parse_goal(opts.goal)
     rows = read_rows(opts.csv)
-    factors, outcomes, covariates = classify(
-        list(rows[0]), opts.outcome, opts.covariate
-    )
-    print(
-        analyze(rows, factors, outcomes, covariates, goal, target, opts.outcome_type)
-    )
+    columns = classify(list(rows[0]), opts.outcome, opts.covariate)
+    print(analyze(rows, *columns, goal.name, goal.target, opts.outcome_type))
 
 
 if __name__ == "__main__":
@@ -631,4 +688,4 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(2) from None

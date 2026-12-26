@@ -17,6 +17,8 @@ outcome (0 = pass); with it, the first capture group of the regex is read from
 the output as a number.
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import random
@@ -24,25 +26,46 @@ import re
 import shlex
 import subprocess
 import sys
+from collections.abc import Mapping, Sequence
+from typing import Literal, NamedTuple
 
 import experiment
 
 
-def substitute(template, values, use_shell):
-    quoted = {
-        name: value if use_shell else shlex.quote(value)
-        for name, value in values.items()
-    }
+class Outcome(NamedTuple):
+    """Exit code, None after a timeout, and everything the command printed."""
+
+    code: int | None
+    output: str
+
+
+class Arguments(argparse.Namespace):
+    slug: str
+    cmd: str
+    store: str
+    repeats: int | None
+    metric: str | None
+    metric_missing: Literal["error", "fail"]
+    randomize: bool
+    seed: int | None
+    timeout: float | None
+    shell: bool
+    only: list[int] | None
+    redo: bool
+    dry_run: bool
+
+
+def substitute(template: str, values: Mapping[str, str], use_shell: bool) -> str:
+    quoted = {name: value if use_shell else shlex.quote(value) for name, value in values.items()}
     try:
         return template.format(**quoted)
     except KeyError as missing:
         raise ValueError(
-            f"--cmd references {missing} but the factors are: "
-            + ", ".join(values)
-        )
+            f"--cmd references {missing} but the factors are: " + ", ".join(values)
+        ) from None
 
 
-def extract(pattern, text):
+def extract(pattern: str, text: str) -> float | None:
     match = re.search(pattern, text)
     if not match:
         return None
@@ -50,10 +73,11 @@ def extract(pattern, text):
     try:
         return float(group)
     except ValueError:
-        raise ValueError(f"--metric captured {group!r}, which is not a number")
+        raise ValueError(f"--metric captured {group!r}, which is not a number") from None
 
 
-def execute(command, use_shell, timeout, log_path):
+def execute(command: str, use_shell: bool, timeout: float | None, log_path: str | None) -> Outcome:
+    code: int | None
     try:
         completed = subprocess.run(
             command if use_shell else shlex.split(command),
@@ -65,19 +89,22 @@ def execute(command, use_shell, timeout, log_path):
         output = completed.stdout + completed.stderr
         code = completed.returncode
     except subprocess.TimeoutExpired as expired:
-        output = (expired.stdout or "") + (expired.stderr or "")
-        if isinstance(output, bytes):
-            output = output.decode(errors="replace")
-        output += f"\n[timed out after {timeout}s]"
+        # mypy is right: with output on only one stream this mixes bytes and str and raises.
+        partial: str | bytes = (expired.stdout or "") + (expired.stderr or "")  # type: ignore[operator]
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors="replace")
+        output = f"{partial}\n[timed out after {timeout}s]"
         code = None
     if log_path:
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
         with open(log_path, "w") as handle:
             handle.write(f"$ {command}\n\n{output}")
-    return code, output
+    return Outcome(code, output)
 
 
-def pending(state, only, redo, repeats=None):
+def pending(
+    state: experiment.State, only: Sequence[int] | None, redo: bool, repeats: int | None = None
+) -> list[int]:
     runs = [run["run"] for run in state["runs"]]
     if only:
         unknown = [i for i in only if i not in runs]
@@ -89,7 +116,24 @@ def pending(state, only, redo, repeats=None):
     return experiment.outstanding(state, repeats)
 
 
-def main(argv):
+def measure(opts: Arguments, command: str, label: str, log_path: str) -> str:
+    """Execute one run and reduce it to the outcome the journal keeps."""
+    code, output = execute(command, opts.shell, opts.timeout, log_path)
+    if not opts.metric:
+        return "pass" if code == 0 else "fail"
+    value = extract(opts.metric, output)
+    if value is not None:
+        return f"{value:g}"
+    if opts.metric_missing == "error":
+        raise ValueError(
+            f"{label}: --metric matched nothing in the output — see "
+            f"{log_path}. A run that legitimately produces no "
+            "measurement is data: pass --metric-missing fail."
+        )
+    return "fail"
+
+
+def parse_arguments(argv: Sequence[str]) -> Arguments:
     parser = argparse.ArgumentParser(description="Run a designed sheet.")
     parser.add_argument("slug")
     parser.add_argument("--cmd", required=True, help="command template, {factor} substituted")
@@ -109,7 +153,11 @@ def main(argv):
     parser.add_argument("--only", type=int, action="append", help="run just these rows")
     parser.add_argument("--redo", action="store_true", help="rerun rows that already have results")
     parser.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
-    opts = parser.parse_args(argv)
+    return parser.parse_args(argv, namespace=Arguments())
+
+
+def main(argv: Sequence[str]) -> None:
+    opts = parse_arguments(argv)
 
     state = experiment.load(opts.slug, opts.store)
     good, bad = state["baselines"]["good"], state["baselines"]["bad"]
@@ -155,21 +203,8 @@ def main(argv):
             log_path = os.path.join(
                 opts.store, f"{opts.slug}-logs", f"run-{index}-sweep-{sweep}.log"
             )
-            code, output = execute(command, opts.shell, opts.timeout, log_path)
-            if opts.metric:
-                value = extract(opts.metric, output)
-                if value is None and opts.metric_missing == "error":
-                    raise ValueError(
-                        f"{label}: --metric matched nothing in the output — see "
-                        f"{log_path}. A run that legitimately produces no "
-                        "measurement is data: pass --metric-missing fail."
-                    )
-                result = "fail" if value is None else f"{value:g}"
-            else:
-                result = "pass" if code == 0 else "fail"
-            state = experiment.record(
-                experiment.load(opts.slug, opts.store), index, [result], []
-            )
+            result = measure(opts, command, label, log_path)
+            state = experiment.record(experiment.load(opts.slug, opts.store), index, [result], [])
             experiment.save(state, opts.store)
             print(f"{label}: {result}")
 
@@ -183,4 +218,4 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(2) from None

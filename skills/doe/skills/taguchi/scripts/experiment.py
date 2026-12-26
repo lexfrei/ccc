@@ -17,6 +17,8 @@ assignment, which rows are done, the covariates, the baselines — lives in
 last row finishes.
 """
 
+from __future__ import annotations
+
 import argparse
 import csv
 import io
@@ -24,50 +26,111 @@ import json
 import os
 import re
 import sys
+from collections.abc import Sequence
 from datetime import datetime
+from typing import Final, TypedDict
 
 from design import COVARIATE_PREFIX, build, parse_spec, select
 
-STORE = ".doe"
+STORE: Final = ".doe"
 
 
-def slugify(title):
+class Baselines(TypedDict):
+    good: str | None
+    bad: str | None
+
+
+class Run(TypedDict):
+    run: int
+    values: dict[str, str]
+    results: list[str]
+    covariates: dict[str, str]
+
+
+class State(TypedDict):
+    """The journal file, key for key."""
+
+    slug: str
+    title: str
+    hypothesis: str
+    created: str
+    updated: str
+    status: str
+    array: str
+    repeats: int
+    factors: dict[str, list[str]]
+    columns: dict[str, str]
+    dummy_treated: list[str]
+    baselines: Baselines
+    runs: list[Run]
+    verdict: str | None
+
+
+class Arguments(argparse.Namespace):
+    """Command-line options; each subcommand sets only its own."""
+
+    store: str
+    command: str
+    title: str
+    factor: list[str]
+    hypothesis: str
+    repeats: int
+    array: str | None
+    slug: str
+    good: str | None
+    bad: str | None
+    run: int
+    result: list[str]
+    covariate: list[str]
+    replace: bool
+    verdict: str
+
+
+def slugify(title: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
     if not slug:
         raise ValueError("title has no usable characters for a slug")
     return slug[:60]
 
 
-def path_for(slug, store=STORE):
+def path_for(slug: str, store: str = STORE) -> str:
     return os.path.join(store, f"{slug}.json")
 
 
-def load(slug, store=STORE):
+def load(slug: str, store: str = STORE) -> State:
     try:
         with open(path_for(slug, store)) as handle:
-            return json.load(handle)
+            state: State = json.load(handle)
     except FileNotFoundError:
-        raise ValueError(f"no experiment {slug!r} in {store}/ — `list` shows them")
+        raise ValueError(f"no experiment {slug!r} in {store}/ — `list` shows them") from None
+    return state
 
 
-def save(state, store=STORE):
+def save(state: State, store: str = STORE) -> None:
     os.makedirs(store, exist_ok=True)
     with open(path_for(state["slug"], store), "w") as handle:
         json.dump(state, handle, indent=2)
         handle.write("\n")
 
 
-def now():
+def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def create(title, specs, hypothesis, repeats, array, store=STORE):
+def create(
+    title: str,
+    specs: Sequence[str],
+    hypothesis: str,
+    repeats: int,
+    array: str | None,
+    store: str = STORE,
+) -> State:
     if repeats < 1:
         raise ValueError("--repeats is runs per row: 1 or more, not 0")
     factors = parse_spec(specs)
     name, placement = select(factors, array)
     runs = build(factors, name, placement)
-    state = {
+    state: State = {
         "slug": slugify(title),
         "title": title,
         "hypothesis": hypothesis or "",
@@ -77,8 +140,8 @@ def create(title, specs, hypothesis, repeats, array, store=STORE):
         "array": name,
         "repeats": repeats,
         "factors": factors,
-        "columns": {n: chr(ord("A") + c) for n, (c, _) in placement.items()},
-        "dummy_treated": [n for n, (_, dummy) in placement.items() if dummy],
+        "columns": {n: chr(ord("A") + slot.column) for n, slot in placement.items()},
+        "dummy_treated": [n for n, slot in placement.items() if slot.dummy],
         "baselines": {"good": None, "bad": None},
         "runs": [
             {"run": i, "values": values, "results": [], "covariates": {}}
@@ -95,7 +158,7 @@ def create(title, specs, hypothesis, repeats, array, store=STORE):
     return state
 
 
-def outstanding(state, repeats=None):
+def outstanding(state: State, repeats: int | None = None) -> list[int]:
     """Rows that still owe results. `repeats` overrides the journal's own count,
     so `run.py --repeats N` tops a half-filled sheet up to N instead of asking
     the journal how many it once wanted."""
@@ -103,7 +166,7 @@ def outstanding(state, repeats=None):
     return [run["run"] for run in state["runs"] if len(run["results"]) < target]
 
 
-def describe(state):
+def describe(state: State) -> str:
     lines = [
         f"**{state['title']}** ({state['slug']}) — {state['status']}, "
         f"{state['array']}, {len(state['runs'])} runs x {state['repeats']} repeat(s)",
@@ -131,9 +194,7 @@ def describe(state):
     for run in state["runs"]:
         results = ", ".join(str(r) for r in run["results"]) or "—"
         lines.append(
-            f"| {run['run']} | "
-            + " | ".join(run["values"][n] for n in names)
-            + f" | {results} |"
+            f"| {run['run']} | " + " | ".join(run["values"][n] for n in names) + f" | {results} |"
         )
     left = outstanding(state)
     lines.append("")
@@ -144,20 +205,28 @@ def describe(state):
         )
     else:
         lines.append(
-            "Every row is in. Next: `csv <slug> | tee results.csv` and "
-            "`analyze.py results.csv`."
+            "Every row is in. Next: `csv <slug> | tee results.csv` and `analyze.py results.csv`."
         )
     if state["verdict"]:
         lines.append(f"Verdict: {state['verdict']}")
     return "\n".join(lines)
 
 
-def record(state, run_index, results, covariates, replace=False):
+def find_run(state: State, index: int) -> Run:
     for run in state["runs"]:
-        if run["run"] == run_index:
-            break
-    else:
-        raise ValueError(f"run {run_index} is not in this array")
+        if run["run"] == index:
+            return run
+    raise ValueError(f"run {index} is not in this array")
+
+
+def record(
+    state: State,
+    run_index: int,
+    results: Sequence[str],
+    covariates: Sequence[str],
+    replace: bool = False,
+) -> State:
+    run = find_run(state, run_index)
     if replace:
         run["results"] = list(results)
     else:
@@ -171,18 +240,18 @@ def record(state, run_index, results, covariates, replace=False):
     return state
 
 
-def to_csv(state):
+def to_csv(state: State) -> str:
     names = list(state["factors"])
     covariates = covariate_names(state)
     width = max([len(run["results"]) for run in state["runs"]] + [1])
     # Covariates ship prefixed: the journal knows which columns were never
     # assigned to a array column, and analyze.py must not rank them as factors.
-    header = (
-        ["run"]
-        + names
-        + [f"result_{i}" for i in range(1, width + 1)]
-        + [f"{COVARIATE_PREFIX}{name}" for name in covariates]
-    )
+    header = [
+        "run",
+        *names,
+        *(f"result_{i}" for i in range(1, width + 1)),
+        *(f"{COVARIATE_PREFIX}{name}" for name in covariates),
+    ]
     # csv.writer, not ",".join: a level or a covariate holding a comma, a quote
     # or a newline would otherwise emit a row wider than its header, and
     # analyze.py reads the shifted columns as data.
@@ -192,22 +261,24 @@ def to_csv(state):
     for run in state["runs"]:
         results = [str(r) for r in run["results"]] + [""] * (width - len(run["results"]))
         writer.writerow(
-            [str(run["run"])]
-            + [run["values"][n] for n in names]
-            + results
-            + [run["covariates"].get(c, "") for c in covariates]
+            [
+                str(run["run"]),
+                *(run["values"][n] for n in names),
+                *results,
+                *(run["covariates"].get(c, "") for c in covariates),
+            ]
         )
     return buffer.getvalue().rstrip("\n")
 
 
-def covariate_names(state):
+def covariate_names(state: State) -> list[str]:
     return sorted({key for run in state["runs"] for key in run["covariates"]})
 
 
-def listing(store=STORE):
+def listing(store: str = STORE) -> str:
     if not os.path.isdir(store):
         return f"no {store}/ directory — nothing designed here yet"
-    lines = []
+    lines: list[str] = []
     for entry in sorted(os.listdir(store)):
         if not entry.endswith(".json"):
             continue
@@ -221,7 +292,7 @@ def listing(store=STORE):
     return "\n".join(lines) or f"{store}/ is empty"
 
 
-def main(argv):
+def parse_arguments(argv: Sequence[str]) -> Arguments:
     parser = argparse.ArgumentParser(description="Persist a designed experiment.")
     parser.add_argument("--store", default=STORE, help=f"journal directory ({STORE})")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -257,13 +328,14 @@ def main(argv):
     close.add_argument("slug")
     close.add_argument("--verdict", required=True)
 
-    opts = parser.parse_args(argv)
-    store = opts.store
+    return parser.parse_args(argv, namespace=Arguments())
 
+
+def main(argv: Sequence[str]) -> None:
+    opts = parse_arguments(argv)
+    store = opts.store
     if opts.command == "new":
-        state = create(
-            opts.title, opts.factor, opts.hypothesis, opts.repeats, opts.array, store
-        )
+        state = create(opts.title, opts.factor, opts.hypothesis, opts.repeats, opts.array, store)
         print(f"{path_for(state['slug'], store)}\n")
         print(describe(state))
     elif opts.command == "list":
@@ -291,7 +363,7 @@ def main(argv):
         print(describe(state))
     elif opts.command == "csv":
         print(to_csv(load(opts.slug, store)))
-    elif opts.command == "close":
+    else:
         state = load(opts.slug, store)
         state["status"] = "closed"
         state["verdict"] = opts.verdict
@@ -305,4 +377,4 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(2) from None

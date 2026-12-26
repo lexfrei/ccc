@@ -1,5 +1,7 @@
 """Runnable with pytest or directly: python3 test_run.py"""
 
+from __future__ import annotations
+
 import os
 import tempfile
 
@@ -7,7 +9,7 @@ import experiment
 import run as runner
 
 
-def opened(store, repeats=1, baselines=True):
+def opened(store: str, repeats: int = 1, baselines: bool = True) -> experiment.State:
     state = experiment.create(
         "flaky lockfile",
         ["os=ubuntu,macos", "node=18,20", "cache=warm,cold"],
@@ -22,7 +24,7 @@ def opened(store, repeats=1, baselines=True):
     return state
 
 
-def test_substitute_quotes_unless_shell():
+def test_substitute_quotes_unless_shell() -> None:
     values = {"os": "ubuntu 24", "node": "18"}
     assert runner.substitute("t {os} {node}", values, False) == "t 'ubuntu 24' 18"
     assert runner.substitute("t {os}", values, True) == "t ubuntu 24"
@@ -34,7 +36,7 @@ def test_substitute_quotes_unless_shell():
     raise AssertionError("accepted a template naming an unknown factor")
 
 
-def test_extract_reads_the_first_group():
+def test_extract_reads_the_first_group() -> None:
     assert runner.extract(r"p95=([0-9.]+)", "noise\np95=12.5ms\n") == 12.5
     assert runner.extract(r"[0-9]+", "answer 42") == 42.0
     assert runner.extract(r"p99=([0-9.]+)", "p95=1") is None
@@ -45,23 +47,24 @@ def test_extract_reads_the_first_group():
     raise AssertionError("accepted a non-numeric capture")
 
 
-def test_execute_records_code_and_log():
+def test_execute_records_code_and_log() -> None:
     with tempfile.TemporaryDirectory() as store:
         log = os.path.join(store, "logs", "one.log")
         code, output = runner.execute("echo hello", False, None, log)
         assert code == 0 and "hello" in output
-        assert "hello" in open(log).read()
+        with open(log) as handle:
+            assert "hello" in handle.read()
         code, _ = runner.execute("false", False, None, None)
         assert code != 0
 
 
-def test_timeout_is_reported_not_raised():
-    code, output = runner.execute("sleep 5", False, 0.2, None)
+def test_timeout_is_reported_not_raised() -> None:
+    code, output = runner.execute("tail -f /dev/null", False, 0.05, None)
     assert code is None
     assert "timed out" in output
 
 
-def test_pending_respects_only_and_redo():
+def test_pending_respects_only_and_redo() -> None:
     with tempfile.TemporaryDirectory() as store:
         state = opened(store)
         experiment.record(state, 1, ["pass"], [])
@@ -75,20 +78,18 @@ def test_pending_respects_only_and_redo():
         raise AssertionError("accepted a row outside the array")
 
 
-def test_run_without_baselines_is_refused():
+def test_run_without_baselines_is_refused() -> None:
     with tempfile.TemporaryDirectory() as store:
         opened(store, baselines=False)
         try:
-            runner.main(
-                ["flaky-lockfile", "--cmd", "true", "--store", store]
-            )
+            runner.main(["flaky-lockfile", "--cmd", "true", "--store", store])
         except ValueError as error:
             assert "baselines" in str(error)
             return
         raise AssertionError("ran an array with no baselines")
 
 
-def test_end_to_end_fills_the_journal():
+def test_end_to_end_fills_the_journal() -> None:
     with tempfile.TemporaryDirectory() as store:
         opened(store, repeats=2)
         runner.main(
@@ -112,7 +113,7 @@ def test_end_to_end_fills_the_journal():
         assert os.path.isdir(os.path.join(store, "flaky-lockfile-logs"))
 
 
-def test_binary_outcome_comes_from_the_exit_code():
+def test_binary_outcome_comes_from_the_exit_code() -> None:
     with tempfile.TemporaryDirectory() as store:
         opened(store)
         runner.main(
@@ -130,7 +131,7 @@ def test_binary_outcome_comes_from_the_exit_code():
             assert row["results"] == [expected]
 
 
-def test_metric_missing_can_be_recorded_as_a_fail():
+def test_metric_missing_can_be_recorded_as_a_fail() -> None:
     with tempfile.TemporaryDirectory() as store:
         opened(store)
         runner.main(
@@ -150,13 +151,12 @@ def test_metric_missing_can_be_recorded_as_a_fail():
         assert all(row["results"] == ["fail"] for row in state["runs"])
 
 
-def test_metric_missing_defaults_to_stopping():
+def test_metric_missing_defaults_to_stopping() -> None:
     with tempfile.TemporaryDirectory() as store:
         opened(store)
         try:
             runner.main(
-                ["flaky-lockfile", "--cmd", "true", "--metric", r"p95=([0-9.]+)",
-                 "--store", store]
+                ["flaky-lockfile", "--cmd", "true", "--metric", r"p95=([0-9.]+)", "--store", store]
             )
         except ValueError as error:
             assert "--metric-missing fail" in str(error)
@@ -164,7 +164,7 @@ def test_metric_missing_defaults_to_stopping():
         raise AssertionError("silently accepted a run with no measurement")
 
 
-def test_resume_tops_up_every_row_to_the_repeat_count():
+def test_resume_tops_up_every_row_to_the_repeat_count() -> None:
     """The reason repeats sweep the whole array is a balanced repetition count;
     a resumed sheet used to re-run the full count on top of what it already
     held, which unbalances exactly that."""
@@ -179,18 +179,16 @@ def test_resume_tops_up_every_row_to_the_repeat_count():
         assert experiment.outstanding(state) == []
 
 
-def test_repeats_flag_tops_a_finished_sheet_up():
+def test_repeats_flag_tops_a_finished_sheet_up() -> None:
     with tempfile.TemporaryDirectory() as store:
         opened(store, repeats=1)
         runner.main(["flaky-lockfile", "--cmd", "true", "--store", store])
-        runner.main(
-            ["flaky-lockfile", "--cmd", "true", "--store", store, "--repeats", "2"]
-        )
+        runner.main(["flaky-lockfile", "--cmd", "true", "--store", store, "--repeats", "2"])
         state = experiment.load("flaky-lockfile", store)
         assert [len(row["results"]) for row in state["runs"]] == [2, 2, 2, 2]
 
 
-def test_redo_replaces_rather_than_adds():
+def test_redo_replaces_rather_than_adds() -> None:
     with tempfile.TemporaryDirectory() as store:
         opened(store, repeats=2)
         runner.main(["flaky-lockfile", "--cmd", "true", "--store", store])

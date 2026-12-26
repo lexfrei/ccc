@@ -1,8 +1,12 @@
 """Runnable with pytest or directly: python3 test_analyze.py"""
 
+from __future__ import annotations
+
 import math
+from typing import Final
 
 from analyze import (
+    Row,
     analyze,
     classify,
     false_split_odds,
@@ -12,30 +16,28 @@ from analyze import (
     signal_to_noise,
 )
 
-L4 = [
+L4: Final[list[Row]] = [
     {"os": "ubuntu", "node": "18", "lockfile": "frozen"},
     {"os": "ubuntu", "node": "20", "lockfile": "fresh"},
     {"os": "macos", "node": "18", "lockfile": "fresh"},
     {"os": "macos", "node": "20", "lockfile": "frozen"},
 ]
-FACTORS = ["os", "node", "lockfile"]
+FACTORS: Final = ["os", "node", "lockfile"]
 
 
-def rows_with(results):
-    return [dict(row, result=value) for row, value in zip(L4, results)]
+def rows_with(results: list[str]) -> list[Row]:
+    return [{**row, "result": results[i]} for i, row in enumerate(L4)]
 
 
-def test_signal_to_noise_matches_the_definitions():
+def test_signal_to_noise_matches_the_definitions() -> None:
     assert math.isclose(signal_to_noise([2, 4], "minimize"), -10.0, abs_tol=1e-9)
     assert math.isclose(
         signal_to_noise([2, 4], "maximize"), -10 * math.log10(0.15625), abs_tol=1e-9
     )
-    assert math.isclose(
-        signal_to_noise([10, 12], "target"), 10 * math.log10(121 / 2), abs_tol=1e-9
-    )
+    assert math.isclose(signal_to_noise([10, 12], "target"), 10 * math.log10(121 / 2), abs_tol=1e-9)
 
 
-def test_target_needs_repeats():
+def test_target_needs_repeats() -> None:
     for values, goal in (([5], "target"), ([7, 7], "target"), ([0, 1], "maximize")):
         try:
             signal_to_noise(values, goal)
@@ -44,7 +46,7 @@ def test_target_needs_repeats():
         raise AssertionError(f"accepted {goal} on {values}")
 
 
-def test_outcomes_read_words_and_numbers():
+def test_outcomes_read_words_and_numbers() -> None:
     assert read_outcomes({"result": "fail"}, ["result"]) == [1.0]
     assert read_outcomes({"result": "PASS"}, ["result"]) == [0.0]
     assert read_outcomes({"y1": "1.5", "y2": "2"}, ["y1", "y2"]) == [1.5, 2.0]
@@ -56,19 +58,23 @@ def test_outcomes_read_words_and_numbers():
     raise AssertionError("accepted a non-numeric, non-binary outcome")
 
 
-def test_numeric_levels_stay_in_numeric_order():
+def test_numeric_levels_stay_in_numeric_order() -> None:
     rows = [{"pool": v} for v in ("32", "8", "16")]
     assert list(level_means(rows, "pool", [1.0, 2.0, 3.0])) == ["8", "16", "32"]
 
 
-def test_clean_split_is_reported_with_its_odds():
-    report = analyze(rows_with(["pass", "pass", "fail", "fail"]), FACTORS, ["result"], [], None, None)
+def test_clean_split_is_reported_with_its_odds() -> None:
+    report = analyze(
+        rows_with(["pass", "pass", "fail", "fail"]), FACTORS, ["result"], [], None, None
+    )
     assert "os=macos" in report
     # In an L4 with two failures some factor always splits cleanly.
-    assert math.isclose(false_split_odds(L4, FACTORS, 2), 1.0, abs_tol=1e-9)
+    odds = false_split_odds(L4, FACTORS, 2)
+    assert odds is not None
+    assert math.isclose(odds, 1.0, abs_tol=1e-9)
 
 
-def test_all_pass_and_all_fail_are_called_out():
+def test_all_pass_and_all_fail_are_called_out() -> None:
     assert "Nothing failed anywhere" in analyze(
         rows_with(["pass"] * 4), FACTORS, ["result"], [], None, None
     )
@@ -77,7 +83,7 @@ def test_all_pass_and_all_fail_are_called_out():
     )
 
 
-def test_unfinished_array_is_refused():
+def test_unfinished_array_is_refused() -> None:
     rows = rows_with(["fail", "pass", "", "pass"])
     try:
         analyze(rows, FACTORS, ["result"], [], None, None)
@@ -86,7 +92,7 @@ def test_unfinished_array_is_refused():
     raise AssertionError("analyzed an array with a missing outcome")
 
 
-def test_permutation_p_is_deterministic_and_ordered():
+def test_permutation_p_is_deterministic_and_ordered() -> None:
     scores = [0.0, 0.0, 1.0, 1.0]
     strong = permutation_p(L4, "os", scores)
     weak = permutation_p(L4, "node", scores)
@@ -95,7 +101,7 @@ def test_permutation_p_is_deterministic_and_ordered():
     assert weak == 1.0
 
 
-def test_classify_finds_outcomes_and_keeps_factors():
+def test_classify_finds_outcomes_and_keeps_factors() -> None:
     columns = ["run", "os", "node", "y1", "y2", "region"]
     factors, outcomes, covariates = classify(columns, [], ["region"])
     assert factors == ["os", "node"]
@@ -108,26 +114,21 @@ def test_classify_finds_outcomes_and_keeps_factors():
     raise AssertionError("classified a CSV with no outcome column")
 
 
-def test_covariate_tracking_the_outcome_is_flagged():
-    rows = [dict(row, region="eu" if row["os"] == "ubuntu" else "us") for row in L4]
-    rows = [dict(row, result=value) for row, value in zip(rows, ["pass", "pass", "fail", "fail"])]
+def test_covariate_tracking_the_outcome_is_flagged() -> None:
+    rows = [
+        {**row, "region": "eu" if row["os"] == "ubuntu" else "us"}
+        for row in rows_with(["pass", "pass", "fail", "fail"])
+    ]
     report = analyze(rows, FACTORS, ["result"], ["region"], None, None)
     assert "Covariate `region`" in report
     assert "hole in the balance" in report
 
 
-L9_ROWS = [
-    {"a": a, "b": b}
-    for a in ("1", "2", "3")
-    for b in ("1", "2", "3")
-]
+L9_ROWS: Final[list[Row]] = [{"a": a, "b": b} for a in ("1", "2", "3") for b in ("1", "2", "3")]
 
 
-def test_censored_runs_are_reported_and_ranked():
-    rows = [
-        dict(row, result="fail" if row["a"] == "3" else "10")
-        for row in L9_ROWS
-    ]
+def test_censored_runs_are_reported_and_ranked() -> None:
+    rows = [dict(row, result="fail" if row["a"] == "3" else "10") for row in L9_ROWS]
     report = analyze(rows, ["a", "b"], ["result"], [], "minimize", None)
     assert "3 of 9 runs produced no measurement" in report
     assert "Ranked by how strongly a level predicts failure: a" in report
@@ -136,37 +137,31 @@ def test_censored_runs_are_reported_and_ranked():
     assert "S/N ratio per run" in report
 
 
-def test_mostly_censored_array_stops_before_the_means():
-    rows = [
-        dict(row, result="12" if row == L9_ROWS[0] else "fail")
-        for row in L9_ROWS
-    ]
+def test_mostly_censored_array_stops_before_the_means() -> None:
+    rows = [dict(row, result="12" if row == L9_ROWS[0] else "fail") for row in L9_ROWS]
     report = analyze(rows, ["a", "b"], ["result"], [], "minimize", None)
     assert "Too few rows measured anything" in report
     assert "S/N ratio per run" not in report
 
 
-def test_pass_fail_only_array_stays_binary():
+def test_pass_fail_only_array_stays_binary() -> None:
     rows = [dict(row, result="fail" if row["a"] == "1" else "pass") for row in L9_ROWS]
     report = analyze(rows, ["a", "b"], ["result"], [], None, None)
     assert "Binary outcome: 3 of 9 runs failed" in report
     assert "produced no measurement" not in report
 
 
-
-def test_zero_one_reads_the_same_as_pass_fail():
+def test_zero_one_reads_the_same_as_pass_fail() -> None:
     """The same experiment written twice has to accuse the same level."""
     words = analyze(
         rows_with(["pass", "pass", "fail", "fail"]), FACTORS, ["result"], [], None, None
     )
-    digits = analyze(
-        rows_with(["1", "1", "0", "0"]), FACTORS, ["result"], [], None, None
-    )
+    digits = analyze(rows_with(["1", "1", "0", "0"]), FACTORS, ["result"], [], None, None)
     assert "os=macos" in words
     assert words == digits
 
 
-def test_binary_outcome_gets_no_optimum_from_a_goal():
+def test_binary_outcome_gets_no_optimum_from_a_goal() -> None:
     report = analyze(
         rows_with(["pass", "pass", "fail", "fail"]),
         FACTORS,
@@ -178,9 +173,7 @@ def test_binary_outcome_gets_no_optimum_from_a_goal():
     assert "Predicted optimum" not in report
     assert "os=macos" in report
     assert "accusation run" in report
-    everything = analyze(
-        rows_with(["fail"] * 4), FACTORS, ["result"], [], "minimize", None
-    )
+    everything = analyze(rows_with(["fail"] * 4), FACTORS, ["result"], [], "minimize", None)
     assert "Everything failed" in everything
     assert "Predicted optimum" not in everything
 
@@ -188,7 +181,7 @@ def test_binary_outcome_gets_no_optimum_from_a_goal():
 # `a` moves the mean and nothing else: its spread scales with its own level, so
 # every run has the same S/N and only `b` ranks on stability. That is the sheet
 # the two-step exists for — the S/N table cannot tell the three `a` levels apart.
-TARGET_SHEET = [
+TARGET_SHEET: Final[list[Row]] = [
     {
         "a": a,
         "b": b,
@@ -200,7 +193,7 @@ TARGET_SHEET = [
 ]
 
 
-def test_target_goal_steers_onto_the_target():
+def test_target_goal_steers_onto_the_target() -> None:
     low = analyze(TARGET_SHEET, ["a", "b"], ["y1", "y2"], [], "target", 100.0)
     high = analyze(TARGET_SHEET, ["a", "b"], ["y1", "y2"], [], "target", 300.0)
     assert "Two-step answer for target=100" in low
@@ -212,12 +205,12 @@ def test_target_goal_steers_onto_the_target():
     assert "predicted mean 100 against a target of 100" in low
 
 
-def test_target_outside_the_measured_range_is_flagged():
+def test_target_outside_the_measured_range_is_flagged() -> None:
     report = analyze(TARGET_SHEET, ["a", "b"], ["y1", "y2"], [], "target", 900.0)
     assert "outside the range this array measured" in report
 
 
-def test_target_without_a_value_is_refused():
+def test_target_without_a_value_is_refused() -> None:
     try:
         analyze(TARGET_SHEET, ["a", "b"], ["y1", "y2"], [], "target", None)
     except ValueError:
@@ -225,10 +218,15 @@ def test_target_without_a_value_is_refused():
     raise AssertionError("analyzed a target sheet with no target to steer onto")
 
 
-def test_table_widens_for_a_four_level_factor():
+def test_table_widens_for_a_four_level_factor() -> None:
     rows = [
         {"pool": pool, "gc": gc, "result": result}
-        for pool, gc, result in zip("1234", "abab", ("10", "20", "30", "40"))
+        for pool, gc, result in (
+            ("1", "a", "10"),
+            ("2", "b", "20"),
+            ("3", "a", "30"),
+            ("4", "b", "40"),
+        )
     ]
     report = analyze(rows, ["pool", "gc"], ["result"], [], None, None)
     table = [line for line in report.splitlines() if line.startswith("| ")]
@@ -236,7 +234,7 @@ def test_table_widens_for_a_four_level_factor():
     assert len({line.count("|") for line in table}) == 1
 
 
-def test_pipes_in_levels_do_not_break_the_table():
+def test_pipes_in_levels_do_not_break_the_table() -> None:
     rows = [
         {"filter": "a|b", "result": "10"},
         {"filter": "c", "result": "20"},
@@ -244,7 +242,7 @@ def test_pipes_in_levels_do_not_break_the_table():
     assert r"a\|b" in analyze(rows, ["filter"], ["result"], [], None, None)
 
 
-def test_large_means_print_as_numbers_not_exponents():
+def test_large_means_print_as_numbers_not_exponents() -> None:
     """1002 ms is a lap time; 1e+03 is a number nobody can act on."""
     rows = [
         {"pool": pool, "batch": str(i), "y1": str(base), "y2": str(base + 4)}
@@ -256,21 +254,22 @@ def test_large_means_print_as_numbers_not_exponents():
     assert "1e+03" not in report
 
 
-def test_outcome_type_forces_a_numeric_zero_one_column():
+def test_outcome_type_forces_a_numeric_zero_one_column() -> None:
     """An error count of 0 is the good run; as pass/fail the 0 is the failure."""
     rows = [
         {"pool": pool, "batch": str(i), "result": errors}
         for pool, errors in (("8", "0"), ("16", "1"))
         for i in (0, 1)
     ]
-    args = (rows, ["pool", "batch"], ["result"], [], None, None)
-    assert "every failure sits at **pool=8**" in analyze(*args)
-    numeric = analyze(*args, "numeric")
+    factors = ["pool", "batch"]
+    auto = analyze(rows, factors, ["result"], [], None, None)
+    assert "every failure sits at **pool=8**" in auto
+    numeric = analyze(rows, factors, ["result"], [], None, None, "numeric")
     assert "Binary outcome" not in numeric
     assert "pool | 8: 0" in numeric
 
 
-def test_table_means_are_not_exponents():
+def test_table_means_are_not_exponents() -> None:
     """The complaint is about the table, which is where the means are read."""
     rows = [
         {"pool": pool, "batch": str(i), "result": str(rss)}

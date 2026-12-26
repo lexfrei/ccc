@@ -1,23 +1,27 @@
 """Runnable with pytest or directly: python3 test_design.py"""
 
+from __future__ import annotations
+
 import os
 import re
 from itertools import combinations
+from typing import Final
 
 from arrays import TABLES, imbalance, parse
 from design import COVARIATE_PREFIX, assign, build, parse_spec, select
 
-SKILL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SKILL.md")
+SKILL: Final = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SKILL.md")
 
 
-def test_arrays_are_pairwise_balanced():
+def test_arrays_are_pairwise_balanced() -> None:
     for name, rows in TABLES.items():
         assert imbalance(rows) == [], name
 
 
-def test_skill_tables_match_the_arrays():
+def test_skill_tables_match_the_arrays() -> None:
     """The prompt shows the arrays; the script uses them. They must not drift."""
-    text = open(SKILL).read()
+    with open(SKILL) as handle:
+        text = handle.read()
     blocks = re.findall(r"### (L\d+).*?```text\n(.*?)```", text, re.S)
     assert {name for name, _ in blocks} == set(TABLES)
     for name, body in blocks:
@@ -25,21 +29,19 @@ def test_skill_tables_match_the_arrays():
         assert rows == TABLES[name], name
 
 
-def test_array_selection_takes_the_smallest_that_fits():
+def test_array_selection_takes_the_smallest_that_fits() -> None:
     cases = {
         "L4": {f"f{i}": ["a", "b"] for i in range(3)},
         "L8": {f"f{i}": ["a", "b"] for i in range(5)},
         "L9": {f"f{i}": ["a", "b", "c"] for i in range(4)},
         "L12": {f"f{i}": ["a", "b"] for i in range(11)},
-        "L18": dict(
-            {f"f{i}": ["a", "b", "c"] for i in range(7)}, flag=["on", "off"]
-        ),
+        "L18": dict({f"f{i}": ["a", "b", "c"] for i in range(7)}, flag=["on", "off"]),
     }
     for expected, factors in cases.items():
         assert select(factors)[0] == expected
 
 
-def test_mixed_levels_land_in_one_array():
+def test_mixed_levels_land_in_one_array() -> None:
     factors = {"gc": ["on", "off"], "pool": ["8", "16", "32"], "batch": ["1", "10", "100"]}
     name, placement = select(factors)
     assert name == "L9"
@@ -49,7 +51,7 @@ def test_mixed_levels_land_in_one_array():
         assert {run[factor] for run in runs} == set(levels)
 
 
-def test_dummy_treatment_repeats_the_first_level():
+def test_dummy_treatment_repeats_the_first_level() -> None:
     factors = {"gc": ["on", "off"], "pool": ["8", "16", "32"], "batch": ["1", "10", "100"]}
     name, placement = select(factors)
     assert placement["gc"][1] is True
@@ -58,7 +60,7 @@ def test_dummy_treatment_repeats_the_first_level():
     assert counts == {"on": 6, "off": 3}
 
 
-def test_every_factor_pair_is_covered():
+def test_every_factor_pair_is_covered() -> None:
     factors = {f"f{i}": ["a", "b"] for i in range(7)}
     name, placement = select(factors)
     runs = build(factors, name, placement)
@@ -67,14 +69,15 @@ def test_every_factor_pair_is_covered():
         assert len(seen) == 4, (a, b, seen)
 
 
-def test_columns_are_never_shared():
+def test_columns_are_never_shared() -> None:
     factors = dict({f"f{i}": ["a", "b", "c"] for i in range(7)}, flag=["on", "off"])
     placement = assign(factors, "L18")
+    assert placement is not None
     columns = [column for column, _ in placement.values()]
     assert len(columns) == len(set(columns))
 
 
-def test_rejected_specs():
+def test_rejected_specs() -> None:
     for bad in (
         ["a=1,2,3,4", "b=1,2", "c=1,2"],
         ["a=1,2", "b=1,2"],
@@ -88,7 +91,7 @@ def test_rejected_specs():
         raise AssertionError(f"accepted invalid spec: {bad}")
 
 
-def test_too_many_factors_is_refused():
+def test_too_many_factors_is_refused() -> None:
     factors = {f"f{i}": ["a", "b"] for i in range(12)}
     try:
         select(factors)
@@ -97,7 +100,7 @@ def test_too_many_factors_is_refused():
     raise AssertionError("accepted 12 two-level factors")
 
 
-def test_forced_array_too_small_names_the_array():
+def test_forced_array_too_small_names_the_array() -> None:
     factors = {f"f{i}": ["a", "b"] for i in range(4)}
     try:
         select(factors, "L4")
@@ -107,7 +110,7 @@ def test_forced_array_too_small_names_the_array():
     raise AssertionError("L4 accepted 4 factors")
 
 
-def test_factor_named_like_a_covariate_is_refused():
+def test_factor_named_like_a_covariate_is_refused() -> None:
     """analyze.py reads the prefix as a covariate, so the name has to be free."""
     try:
         parse_spec([f"{COVARIATE_PREFIX}mode=a,b", "b=1,2", "c=1,2"])
