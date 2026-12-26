@@ -164,6 +164,17 @@ class ReviewBodies(unittest.TestCase):
         )
         self.assertEqual(s["bot_findings"], 1)
 
+    def test_a_human_review_that_quotes_a_finding_is_not_a_bot_finding(self) -> None:
+        quoted = review(
+            user("rev"), "COMMENTED", "2026-12-10T00:00:00Z", body="<!-- cr-comment:v1:1 -->"
+        )
+        s = summarize(node(reviews={"nodes": [quoted]}), NOW)
+        self.assertEqual((s["bot_findings"], s["human_review_bodies"]), (0, 1))
+
+    def test_an_architecture_row_counts_without_any_other_marker(self) -> None:
+        body = "<!-- actionable-architecture-row:start -->\n<div>Retry storm.</div>"
+        self.assertEqual(pr_status.body_findings(body), 1)
+
     def test_bot_review_items_that_link_their_own_thread_are_not_counted_twice(self) -> None:
         body = (
             "## Actionable comments\n<ol>\n"
@@ -357,6 +368,8 @@ class ReviewBodies(unittest.TestCase):
             f"{icon} Additional comments: 1",
             f"{icon} Additional comments (1)",
             "Additional comments: 1",
+            "Additional comments",
+            "Duplicate comments: 1",
         ):
             body = f"<details>\n<summary>{summary}</summary>{item}"
             self.assertEqual(pr_status.body_findings(body), 1, summary)
@@ -578,6 +591,37 @@ class Comments(unittest.TestCase):
         )
         self.assertEqual(s["open_comments"], 0)
 
+    def test_what_came_in_the_second_of_my_last_word_is_answered(self) -> None:
+        at, finding = "2026-12-10T00:00:00Z", "<!-- cr-comment:v1:1 -->"
+        s = summarize(
+            node(
+                comments={
+                    "nodes": [
+                        comment(user("me"), at),
+                        comment(user("rev"), at),
+                        comment(bot("rabbit"), at, pr_status.CODERABBIT_OVERFLOW + finding),
+                    ]
+                },
+                reviews={
+                    "nodes": [
+                        review(user("rev"), "COMMENTED", at, body="why?"),
+                        review(bot("rabbit"), "COMMENTED", at, body=finding),
+                    ]
+                },
+            ),
+            NOW,
+        )
+        self.assertEqual(pr_status.cell_unanswered(s), "\N{EM DASH}")
+
+    def test_only_the_pause_notice_and_the_resume_command_change_the_pause(self) -> None:
+        first, second = "2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z"
+        said = comment(bot("rabbit"), first, "a walkthrough")
+        self.assertFalse(summarize(node(comments={"nodes": [said]}), NOW)["bot_paused"])
+        notice = comment(bot("rabbit"), first, "CodeRabbit paused automatic reviews")
+        reply = comment(user("rev"), second, "looks good")
+        s = summarize(node(comments={"nodes": [notice, reply]}), NOW)
+        self.assertTrue(s["bot_paused"])
+
     def test_the_latest_of_my_comments_is_my_last_word(self) -> None:
         nodes = [
             comment(user("me"), "2026-12-08T00:00:00Z"),
@@ -635,6 +679,10 @@ class Comments(unittest.TestCase):
             NOW,
         )
         self.assertFalse(s["bot_paused"])
+
+    def test_a_login_with_the_bot_suffix_is_a_bot_whatever_its_type(self) -> None:
+        said = comment(user("ci[bot]"), "2026-12-10T00:00:00Z")
+        self.assertEqual(summarize(node(comments={"nodes": [said]}), NOW)["open_comments"], 0)
 
     def test_only_the_bot_pauses_reviews(self) -> None:
         self.assertFalse(summarize(node(), NOW)["bot_paused"])
@@ -871,6 +919,34 @@ class Ci(unittest.TestCase):
             s = summarize(node(commits=checks(run("e2e", conclusion), run("lint", "NEUTRAL"))), NOW)
             self.assertEqual(pr_status.cell_ci(s), "🔴 e2e", conclusion)
 
+    def test_neutral_and_skipped_checks_pass(self) -> None:
+        s = summarize(node(commits=checks(run("a", "SKIPPED"), run("b", "NEUTRAL"))), NOW)
+        self.assertEqual((s["ci_failing"], s["ci_pending"], s["ci_total"]), ([], [], 2))
+        self.assertEqual(pr_status.cell_ci(s), "🟢")
+
+    def test_a_check_that_could_not_start_or_needs_action_did_not_pass(self) -> None:
+        s = summarize(
+            node(commits=checks(run("a", "STARTUP_FAILURE"), run("b", "ACTION_REQUIRED"))), NOW
+        )
+        self.assertEqual(pr_status.cell_ci(s), "🔴 a, b")
+
+    def test_a_check_that_is_not_completed_is_pending_whatever_it_concluded(self) -> None:
+        s = summarize(node(commits=checks(run("e2e", "FAILURE", status="IN_PROGRESS"))), NOW)
+        self.assertEqual((s["ci_failing"], s["ci_pending"]), ([], ["e2e"]))
+
+    def test_a_completed_check_without_a_conclusion_is_pending(self) -> None:
+        s = summarize(node(commits=checks(run("e2e", None))), NOW)
+        self.assertEqual((s["ci_failing"], s["ci_pending"]), ([], ["e2e"]))
+
+    def test_a_run_that_has_not_started_is_older_than_one_that_has(self) -> None:
+        waiting = {**run("e2e", None, status="QUEUED"), "startedAt": None}
+        for contexts in ([waiting, run("e2e", "SUCCESS")], [run("e2e", "SUCCESS"), waiting]):
+            s = summarize(node(commits=checks(*contexts)), NOW)
+            self.assertEqual((s["ci_pending"], s["ci_total"]), ([], 1))
+
+    def test_a_pr_without_checks_shows_a_dash(self) -> None:
+        self.assertEqual(pr_status.cell_ci(summarize(node(), NOW)), "\N{EM DASH}")
+
 
 class State(unittest.TestCase):
     def test_a_pr_that_is_no_longer_open_says_so(self) -> None:
@@ -916,6 +992,24 @@ class Render(unittest.TestCase):
         )
         self.assertEqual(
             pr_status.cell_unanswered(s), "threads: 1; review comments: 1; comments: 2"
+        )
+
+    def test_the_conflict_cell_is_filled_only_for_an_open_pr(self) -> None:
+        for mergeable, state, cell in (
+            ("CONFLICTING", "OPEN", "yes"),
+            ("MERGEABLE", "OPEN", "no"),
+            ("UNKNOWN", "OPEN", "unknown"),
+            ("CONFLICTING", "CLOSED", "\N{EM DASH}"),
+        ):
+            s = summarize(node(mergeable=mergeable, state=state), NOW)
+            header, _, row = pr_status.render([("o/r", s)]).splitlines()
+            column = header.split(" | ").index("Conflict")
+            self.assertEqual(row.split(" | ")[column], cell)
+
+    def test_a_requested_team_is_shown_by_its_slug(self) -> None:
+        team = {"requestedReviewer": {"__typename": "Team", "slug": "core"}}
+        self.assertEqual(
+            summarize(node(reviewRequests={"nodes": [team]}), NOW)["requested"], ["core"]
         )
 
     def test_every_cell_is_escaped_so_a_row_keeps_its_cell_count(self) -> None:
@@ -1564,6 +1658,25 @@ class BrokenResponses(unittest.TestCase):
             "bad answer from gh: contexts.nodes is null, not a list",
         )
 
+    def test_a_rollup_of_the_wrong_type_is_named_by_its_full_path(self) -> None:
+        self.assertEqual(
+            self.error(commits={"nodes": [{"commit": {"statusCheckRollup": 0}}]}),
+            "bad answer from gh: commits.nodes[0].commit.statusCheckRollup is 0, not an object",
+        )
+
+    def test_a_base_branch_without_a_list_of_prs_has_no_parent(self) -> None:
+        base = {"associatedPullRequests": {"nodes": None}}
+        code, rows = self.rows(self.answer(baseRef=base, baseRefName="feat/a"))
+        self.assertEqual((code, rows[0]["parent"]), (0, None))
+
+    def test_a_failure_without_a_message_is_named_by_the_command(self) -> None:
+        silent = subprocess.CompletedProcess(["gh"], 1, "", "")
+        with (
+            mock.patch.object(subprocess, "run", return_value=silent),
+            self.assertRaisesRegex(RuntimeError, "^gh api user failed$"),
+        ):
+            pr_status.gh("api", "user")
+
     def test_a_connection_without_nodes_is_an_error_row(self) -> None:
         for name in pr_status.PR_CONNECTIONS:
             with self.subTest(name):
@@ -1609,17 +1722,52 @@ class BrokenResponses(unittest.TestCase):
         self.assertEqual((row["requested"], row["ci_pending"]), ([], ["e2e"]))
 
     def test_checks_without_a_list_are_no_checks(self) -> None:
-        rollup = {"contexts": connection(None)}
-        commits: list[object] = [[{"commit": {"statusCheckRollup": rollup}}], [], None]
+        commits: list[object] = [[], None]
+        for contexts in (connection(None), {}):
+            commits.append([{"commit": {"statusCheckRollup": {"contexts": contexts}}}])
         for nodes in commits:
             code, rows = self.rows(self.answer(commits={"nodes": nodes}))
             self.assertEqual((code, rows[0]["ci_total"]), (0, 0))
 
+    def test_the_words_of_a_deleted_account_count_as_a_human_other_than_the_author(self) -> None:
+        at = "2026-12-10T00:00:00Z"
+        code, rows = self.rows(
+            self.answer(
+                reviewThreads=connection(
+                    [{**thread(user("x"), at), "comments": {"nodes": [{"author": None}]}}]
+                ),
+                reviews=connection(
+                    [{**review(user("x"), "CHANGES_REQUESTED", at), "author": None}]
+                ),
+                comments=connection([{**comment(user("x"), at), "author": None}]),
+            )
+        )
+        row = rows[0]
+        self.assertEqual((code, row["changes_requested"]), (0, ["ghost"]))
+        self.assertEqual((row["open_threads"], row["open_comments"]), (1, 1))
+
+    def test_the_head_and_the_date_have_the_documented_length(self) -> None:
+        head = "0123456789abcdef0123456789abcdef01234567"
+        row = self.rows(self.answer(headRefOid=head))[1][0]
+        self.assertEqual((row["head"], row["since"]), ("0123456789ab", "2026-12-01"))
+
+    def test_the_keys_of_a_row_come_in_the_documented_order(self) -> None:
+        with open(os.path.join(os.path.dirname(__file__), "..", "SKILL.md"), encoding="utf-8") as f:
+            section = f.read().partition("## JSON output")[2].partition("\n## ")[0]
+        documented = re.findall(r"^\| `(\w+)` \|", section, re.MULTILINE)
+        cut = self.answer(
+            comments={"pageInfo": {"hasNextPage": True, "endCursor": None}, "nodes": []}
+        )
+        self.assertEqual(list(self.rows(cut)[1][0]), documented)
+        documented.remove("incomplete")
+        self.assertEqual(list(self.rows(self.answer())[1][0]), documented)
+
     def test_a_pr_on_the_base_branch_that_may_not_be_seen_is_passed_over(self) -> None:
         seen = {"number": 12, "isCrossRepository": False}
-        base = {"associatedPullRequests": {"nodes": [None, seen]}}
-        code, rows = self.rows(self.answer(baseRef=base, baseRefName="feat/a"))
-        self.assertEqual((code, rows[0]["parent"]), (0, 12))
+        for nodes in ([None, seen], [seen, None]):
+            base = {"associatedPullRequests": {"nodes": nodes}}
+            code, rows = self.rows(self.answer(baseRef=base, baseRefName="feat/a"))
+            self.assertEqual((code, rows[0]["parent"]), (0, 12))
 
     def test_a_review_without_a_submission_time_is_not_counted(self) -> None:
         unsent = {**review(user("rev"), "PENDING", "", body="draft"), "submittedAt": None}
@@ -1656,6 +1804,36 @@ class BrokenResponses(unittest.TestCase):
             else:
                 lines = out.getvalue().splitlines()[2:]
                 self.assertEqual(["error: " in line for line in lines], [True] * 5 + [False])
+
+    def test_an_error_is_one_line_of_at_most_120_characters(self) -> None:
+        for said, shown in (("x" * 200, "x" * 120), ("short\nsecond line\n", "short")):
+            failed = subprocess.CompletedProcess(["gh"], 1, "", said)
+            with (
+                mock.patch.object(subprocess, "run", return_value=failed),
+                mock.patch.object(sys, "argv", ["pr_status.py", "o/r#7", "--format", "json"]),
+                mock.patch.object(sys, "stdout", io.StringIO()) as out,
+            ):
+                self.assertEqual(pr_status.main(), 1)
+            self.assertEqual(json.loads(out.getvalue())[0]["error"], shown)
+
+    def test_a_row_that_fails_to_render_is_an_error_row_among_the_others(self) -> None:
+        cell_notes = pr_status.cell_notes
+
+        def broken(s: Summary) -> str:
+            if s["number"] == 1:
+                raise LookupError("no notes")
+            return cell_notes(s)
+
+        with (
+            mock.patch.object(pr_status, "gh", FakeCli()),
+            mock.patch.object(pr_status, "cell_notes", broken),
+            mock.patch.object(sys, "argv", ["pr_status.py", "o/r#1", "o/r#2"]),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out,
+        ):
+            self.assertEqual(pr_status.main(), 1)
+        first, second = out.getvalue().splitlines()[2:]
+        self.assertIn("| o/r#1 | error: cannot read this PR: LookupError: no notes |", first)
+        self.assertIn("| fix(x): y |", second)
 
     def test_an_error_without_a_message_is_named_by_its_type(self) -> None:
         with mock.patch.object(pr_status, "summarize", side_effect=LookupError()):
@@ -2035,6 +2213,14 @@ class ReviewState(unittest.TestCase):
     def state(self, *reviews: Raw, **over: object) -> tuple[str, str]:
         s = summarize(node(reviews={"nodes": list(reviews)}, **over), NOW)
         return s["review"], pr_status.cell_review(s)
+
+    def test_a_change_request_outweighs_an_approval_of_an_older_commit(self) -> None:
+        at = "2026-12-10T00:00:00Z"
+        cell = self.state(
+            review(user("a"), "APPROVED", at, commit="b" * 40),
+            review(user("b"), "CHANGES_REQUESTED", at),
+        )
+        self.assertEqual(cell, ("not ok", "\N{CROSS MARK}"))
 
     def test_bot_reviews_and_my_own_reviews_leave_the_state_na(self) -> None:
         self.assertEqual(self.state(), ("n/a", "\N{HEAVY MINUS SIGN}"))

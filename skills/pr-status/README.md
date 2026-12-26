@@ -48,6 +48,7 @@ python3 -I skills/pr-status/scripts/test_pr_status.py
 - `gh` is not installed or cannot be run: one message on stderr and exit 1.
 - A search answer that is not a list of PRs: one message that names the field, and exit 1.
 - One PR cannot be read or shown: its row becomes an error row that names the field or gives the message from `gh`, the other rows are printed as usual, and the script exits 1.
+- An account that was deleted: GitHub sends no author at all, and the script shows the login `ghost`, as GitHub's pages do. An author with an empty login is a different answer, and the script shows it as it came, an empty name. GitHub does not allow an account without a login, so no real account should look like that.
 - Reading the later pages of one PR's reviews, comments, threads, checks or requested reviewers leads nowhere new, or passes 100 pages: the script stops there, keeps what it has read, and the row says what was not read to the end.
 
 ## Type checks and linting
