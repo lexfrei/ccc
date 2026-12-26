@@ -494,6 +494,15 @@ def test_a_ratio_of_zero_has_no_sign() -> None:
         assert math.copysign(1, signal_to_noise([1.0], goal)) == 1, goal
 
 
+def test_surviving_runs_keep_their_numbers() -> None:
+    rows = [{**row, "result": "fail" if i == 1 else str(10 + i)} for i, row in enumerate(L9_ROWS)]
+    report = analyze(rows, ["a", "b"], ["result"], [], "minimize", None)
+    assert "| 1 | 10 |" in report
+    assert "| 3 | 12 |" in report
+    assert "| 9 | 18 |" in report
+    assert "| 2 | " not in report
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

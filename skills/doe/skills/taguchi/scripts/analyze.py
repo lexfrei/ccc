@@ -490,7 +490,7 @@ def failure_summary(fired: int, n: int, goal: str | None) -> list[str]:
 
 
 def signal_table(
-    per_run: Sequence[Sequence[float]], scores: Sequence[float], goal: str
+    numbers: Sequence[int], per_run: Sequence[Sequence[float]], scores: Sequence[float], goal: str
 ) -> list[str]:
     lines = [
         f"S/N ratio per run ({goal}, higher is better):\n",
@@ -499,7 +499,7 @@ def signal_table(
     ]
     for i, values in enumerate(per_run):
         shown = ", ".join(f"{v:g}" for v in values)
-        lines.append(f"| {i + 1} | {shown} | {scores[i]:.2f} |")
+        lines.append(f"| {numbers[i]} | {shown} | {scores[i]:.2f} |")
     lines.append("")
     return lines
 
@@ -620,6 +620,7 @@ def analyze(
     binary = is_binary(rows, outcomes, outcome_type)
     runs = read_runs(rows, outcomes, binary)
     censored = [any(value is None for value in values) for values in runs]
+    numbers = [i for i, flag in enumerate(censored, 1) if not flag]
     lines: list[str] = []
 
     if any(censored):
@@ -644,7 +645,7 @@ def analyze(
         if goal:
             unit = "S/N (dB)"
             scores = [signal_to_noise(values, goal) for values in per_run]
-            lines.extend(signal_table(per_run, scores, goal))
+            lines.extend(signal_table(numbers, per_run, scores, goal))
         else:
             unit = "mean outcome"
             scores = [sum(values) / len(values) for values in per_run]
