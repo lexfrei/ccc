@@ -38,3 +38,15 @@ The script runs on its own from the plugin directory:
 python3 -I skills/pr-status/scripts/pr_status.py --repo OWNER/REPO
 python3 -I skills/pr-status/scripts/test_pr_status.py
 ```
+
+The script turns what `gh` returns into typed structures at one decode point, and it checks a field where it is read.
+
+## Type checks and linting
+
+The script and its tests pass these commands, run from the plugin directory. The tests need Python 3.9 or newer.
+
+```bash
+uvx mypy --strict skills/pr-status/scripts/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN skills
+uvx ruff format --isolated --line-length 100 --check skills
+```

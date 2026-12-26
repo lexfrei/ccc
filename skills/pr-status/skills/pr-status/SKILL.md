@@ -83,6 +83,8 @@ Show the table, then a short numbered list of what needs action, most actionable
 
 ## Checks for changes to this skill
 
+The tests need Python 3.9 or newer, one version above the script itself.
+
 ```bash
 python3 -I scripts/test_pr_status.py
 ```
