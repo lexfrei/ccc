@@ -148,9 +148,13 @@ def load(slug: str, store: str = STORE) -> State:
 
 def save(state: State, store: str = STORE) -> None:
     os.makedirs(store, exist_ok=True)
-    with open(path_for(state["slug"], store), "w") as handle:
+    path = os.path.realpath(path_for(state["slug"], store))
+    # Truncating in place would lose the whole array to a crash during the write.
+    partial = f"{path}.tmp"
+    with open(partial, "w") as handle:
         json.dump(state, handle, indent=2)
         handle.write("\n")
+    os.replace(partial, path)
 
 
 def now() -> str:

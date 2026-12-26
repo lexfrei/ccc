@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import csv
+import json
+import os
 import tempfile
 from typing import Final
+from unittest import mock
 
 from experiment import (
     State,
@@ -13,6 +16,7 @@ from experiment import (
     listing,
     load,
     outstanding,
+    path_for,
     record,
     save,
     slugify,
@@ -245,6 +249,30 @@ def test_numbers_typed_into_a_journal_by_hand_are_read() -> None:
         assert loaded["runs"][0]["results"] == ["2.5"]
         assert loaded["runs"][1:] == state["runs"][1:]
         assert "| 1 | ubuntu | 18 | warm | 2.5 |" in describe(loaded)
+
+
+def test_a_symlinked_journal_is_saved_where_it_points() -> None:
+    with tempfile.TemporaryDirectory() as store, tempfile.TemporaryDirectory() as elsewhere:
+        state = fresh(store)
+        link, target = path_for("flaky-lockfile", store), os.path.join(elsewhere, "journal.json")
+        os.rename(link, target)
+        os.symlink(target, link)
+        save({**state, "status": "closed"}, store)
+        assert os.path.islink(link)
+        with open(target) as handle:
+            assert json.load(handle)["status"] == "closed"
+
+
+def test_an_interrupted_save_keeps_the_previous_journal() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        state = fresh(store)
+        with mock.patch.object(json, "dump", side_effect=KeyboardInterrupt):
+            try:
+                save({**state, "status": "closed"}, store)
+            except KeyboardInterrupt:
+                assert load("flaky-lockfile", store) == state
+                return
+        raise AssertionError("the interruption did not happen")
 
 
 if __name__ == "__main__":
