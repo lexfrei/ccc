@@ -7,6 +7,8 @@ no running process owns it now, and it either lacks a normal-exit marker or
 received that marker shortly before boot.
 """
 
+from __future__ import annotations
+
 import argparse
 import collections
 import json
@@ -23,6 +25,20 @@ CLEAN_EXIT = {"last-prompt", "cost-state"}
 CLEAN_EXIT_BOOT_WINDOW_SECONDS = 5 * 60
 TAIL_BYTES = 1_000_000
 WORKTREE_MARK = "/.claude/worktrees/"
+UNATTENDED_VALUES: frozenset[str] = frozenset({"1", "agents"})
+
+
+def config_dir() -> Path:
+    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def unattended_marker(config: Path, sid: str) -> str | None:
+    """The CCC_UNATTENDED value the plugin's SessionStart hook recorded at the last start."""
+    try:
+        marker = (config / "iterm-unattended" / sid).read_text()
+    except (OSError, ValueError):
+        return None
+    return marker if marker in UNATTENDED_VALUES else None
 
 
 def boot_time():
@@ -116,6 +132,11 @@ def find_sessions(config, boot_time, days):
             continue
         # a later cd can leave the session anywhere; resume belongs to the project it was started in
         root = repo_root(launch_cwd(path))
+        command = f"cd {shlex.quote(root)} && claude --resume {sid}"
+        unattended = unattended_marker(config, sid)
+        if unattended:
+            settings = json.dumps({"env": {"CCC_UNATTENDED": unattended}}, separators=(",", ":"))
+            command += f" --settings {shlex.quote(settings)}"
         found.append(
             {
                 "session_id": sid,
@@ -128,7 +149,8 @@ def find_sessions(config, boot_time, days):
                 "prompts": len(prompts[sid]),
                 "first_prompt": prompts[sid][0][:300],
                 "last_prompt": prompts[sid][-1][:300],
-                "command": f"cd {shlex.quote(root)} && claude --resume {sid}",
+                "unattended": unattended,
+                "command": command,
                 "_mtime": mtime,
             }
         )
@@ -141,7 +163,7 @@ def main():
     parser.add_argument("--days", type=float, default=14, help="how far before the boot to look (default: 14)")
     parser.add_argument(
         "--config-dir",
-        default=os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")),
+        default=config_dir(),
         help="Claude Code config directory",
     )
     args = parser.parse_args()

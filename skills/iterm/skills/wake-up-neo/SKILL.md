@@ -18,6 +18,8 @@ The script prints a JSON array. A session is listed when its transcript was last
 
 `--days N` widens or narrows how far before the boot to look (default 14).
 
+`unattended` is the `CCC_UNATTENDED` value this plugin recorded for the session, `1` or `agents`, and `null` when there is no usable record. The `command` of a marked session already passes the marker back, so this plugin's hook goes on refusing permission prompts there: all of them under `1`, only those of subagents and in-process teammates under `agents`. The record is updated at every session start the plugin's hook sees, so a start without the plugin leaves it as it was.
+
 Three things the script cannot know, and you must judge:
 
 - `ambiguous_clean_exit: true` means the transcript has a normal-exit marker from the five minutes before boot. Shutdown writes the same marker, so do not discard the session on that basis. An explicit `/exit` in `last_prompt` shows that the user closed the session deliberately; leave it out, and otherwise keep the candidate. The window measures to boot rather than shutdown, so a delayed power-on can still leave such sessions filtered.
@@ -46,6 +48,6 @@ The user asked for the sessions back, so open the windows without a confirmation
 
 Each resumed session registers itself in `sessions/*.json` under the Claude Code config directory within a few seconds. Compare the `sessionId` values there with the plan, and report:
 
-- the windows and their tabs, by title;
+- the windows and their tabs, by title, naming the ones that came back unattended: with `1` nobody is expected to watch the tab, with `agents` the session's own prompts still wait for a person;
 - sessions in the plan that did not register;
 - sessions left out, each with its `command`, and why.

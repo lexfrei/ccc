@@ -1,6 +1,6 @@
 # iterm
 
-Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown, `iterm-session` for launching new top-level sessions in named worktrees, and `session-watch` for noticing and answering sessions stuck on a prompt. It also ships a hook that refuses permission prompts in sessions marked as unattended.
+Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown, `iterm-session` for launching new top-level sessions in named worktrees, and `session-watch` for noticing and answering sessions stuck on a prompt. It also ships hooks that refuse permission prompts in sessions marked as unattended and record that marker for a later restore.
 
 ## Installation
 
@@ -28,7 +28,7 @@ The workflow:
 3. `scripts/open_windows.py` opens one fullscreen window per track through the iTerm2 Python API and runs `cd <repository root> && claude --resume <id>` in each tab, or `cd <launch directory>` for a session started outside any repository.
 4. Claude checks that each session registered itself, and lists what it left out and why.
 
-A session is reopened with plain `claude --resume`, so one launched with `--unattended` comes back without that marker.
+A session with a [recorded unattended marker](#restoring-the-marker) is listed with that value in its `unattended` field, and its `command` passes the marker back through `--settings`. For any other session the field is `null` and the command is plain `claude --resume`.
 
 The clean-exit markers and the copy `claude --resume` loads are observations of Claude Code's behavior, not a documented contract. The markers were verified on Claude Code 2.1.327 and the copy on 2.1.347. `CLEAN_EXIT` defines the markers, and `CLEAN_EXIT_BOOT_WINDOW_SECONDS` defines the shutdown ambiguity window in `find_sessions.py`.
 
@@ -44,7 +44,7 @@ python3 skills/wake-up-neo/scripts/test_find_sessions.py
 
 Invoke with `/iterm:iterm-session`, or ask to start a task in a new iTerm session. The skill launches an independent interactive Claude Code process in a new tab, with an explicit model, repository root, worktree and task brief. It groups tabs by work track and does not substitute a child session for an in-process agent or teammate.
 
-`--unattended` marks a session nobody will sit in front of: it sets `CCC_UNATTENDED=1` through the session's `env` setting, which reaches the session and the teammates it spawns in split panes. The [hook below](#unattended-sessions) acts on that marker.
+`--unattended` marks a session nobody will sit in front of: it sets `CCC_UNATTENDED=1` through the session's `env` setting, which reaches the session and the teammates it spawns in split panes. The [hooks below](#unattended-sessions) act on that marker.
 
 The launcher can inspect existing windows or print a launch command without starting anything:
 
@@ -105,9 +105,23 @@ The behavior was measured on Claude Code 2.1.355 with `rm -rf "$(ls -d DIR)"`, a
 python3 scripts/test_unattended_deny.py
 ```
 
+### Restoring the marker
+
+Claude Code keeps no record of how a session was launched, so a `SessionStart` hook, `scripts/unattended_mark.py`, writes one. It stores the value, `1` or `agents`, in `iterm-unattended/<session id>` under the Claude Code config directory: `CLAUDE_CONFIG_DIR`, or `~/.claude` when that is unset or empty. `wake-up-neo` reads the file when it builds the resume command.
+
+- The file describes the last start the hook saw. A start without this plugin, or with a version older than 2.2.0, leaves the record as it was. With the hook in place, resuming a session without the marker removes its file, so a session you took over by hand stays attended after the next crash.
+- The hook runs on every `SessionStart` source. On Claude Code 2.1.355 `--resume` kept the session id, while `/clear` and `--fork-session` started a new one, which got its own file.
+- An error never fails a start. If the file cannot be written or removed, the session runs as usual and the record may be missing or out of date.
+- Only the marker is restored, not the other launch flags. For a session marked `agents`, add `--teammate-mode in-process` to the resume command by hand if it is not your default.
+- Files of sessions that are gone stay in place. Each holds at most 6 bytes, and nothing reads one unless `wake-up-neo` finds that session again.
+
+```bash
+python3 scripts/test_unattended_mark.py
+```
+
 ## Type checks and linting
 
-The hook and the Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
+The hooks and the Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
 
 ```bash
 uvx mypy --strict scripts/*.py
