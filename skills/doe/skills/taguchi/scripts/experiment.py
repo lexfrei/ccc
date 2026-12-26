@@ -271,13 +271,15 @@ def record(
     replace: bool = False,
 ) -> State:
     run = find_run(state, run_index)
+    if not all(result.strip() for result in results):
+        raise ValueError("--result is empty — record what the run produced, or `fail`")
     if replace:
         run["results"] = list(results)
     else:
         run["results"].extend(results)
     for pair in covariates:
         name, _, value = pair.partition("=")
-        if not value:
+        if not name.strip() or not value.strip():
             raise ValueError(f"covariate needs name=value: {pair!r}")
         run["covariates"][name.strip()] = value.strip()
     state["updated"] = now()
@@ -388,6 +390,8 @@ def main(argv: Sequence[str]) -> None:
         print(describe(load(opts.slug, store)))
     elif opts.command == "baseline":
         state = load(opts.slug, store)
+        if any(side is not None and not side.strip() for side in (opts.good, opts.bad)):
+            raise ValueError("a baseline outcome is empty — record what the config produced")
         if opts.good is not None:
             state["baselines"]["good"] = opts.good
         if opts.bad is not None:

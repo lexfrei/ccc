@@ -275,6 +275,23 @@ def test_an_interrupted_save_keeps_the_previous_journal() -> None:
         raise AssertionError("the interruption did not happen")
 
 
+def test_blank_outcomes_and_covariates_are_refused() -> None:
+    row = ("record", "flaky-lockfile", "--run", "1")
+    for argv in (
+        (*row, "--result", ""),
+        (*row, "--result", " "),
+        (*row, "--result", "pass", "--covariate", "=eu"),
+        (*row, "--result", "pass", "--covariate", "region= "),
+        ("baseline", "flaky-lockfile", "--good", "", "--bad", "fail"),
+    ):
+        with tempfile.TemporaryDirectory() as store:
+            state = fresh(store)
+            code, out, err = run_cli("experiment.py", "--store", store, *argv)
+            assert (code, out) == (2, ""), argv
+            assert "empty" in err or "covariate needs name=value" in err, err
+            assert load("flaky-lockfile", store) == state, argv
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
