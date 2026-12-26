@@ -142,8 +142,9 @@ def build(factors: Factors, array_name: str, placement: Placement) -> list[dict[
     ]
 
 
-def _cell(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("|", "\\|")
+def cell(value: str) -> str:
+    """Text that stays inside its table cell."""
+    return " ".join(value.splitlines()).replace("\\", "\\\\").replace("|", "\\|")
 
 
 def render(
@@ -158,11 +159,11 @@ def render(
         f"(full factorial: {full}), columns "
         + ", ".join(f"{n}={chr(ord('A') + placement[n].column)}" for n in names),
         "",
-        "| Run | " + " | ".join(_cell(n) for n in names) + " | Result |",
+        "| Run | " + " | ".join(cell(n) for n in names) + " | Result |",
         "| --- | " + " | ".join("---" for _ in names) + " | --- |",
     ]
     for i, run in enumerate(runs, 1):
-        out.append(f"| {i} | " + " | ".join(_cell(run[n]) for n in names) + " | |")
+        out.append(f"| {i} | " + " | ".join(cell(run[n]) for n in names) + " | |")
     dummies = [n for n in names if placement[n].dummy]
     if dummies:
         out += [

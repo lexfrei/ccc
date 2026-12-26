@@ -192,6 +192,13 @@ def test_a_pair_blocked_by_every_level_of_a_third_factor_is_unreachable() -> Non
     assert not [row for row in rows if row["a"] == "1" and row["b"] == "x"]
 
 
+def test_line_breaks_in_levels_do_not_break_the_table() -> None:
+    spec = {"a": ["two\nlines", "z"], "b": ["1", "2"]}
+    table = [line for line in render(generate(spec), spec).splitlines() if line.startswith("|")]
+    assert len(table) == 6
+    assert any("| two lines |" in line for line in table)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

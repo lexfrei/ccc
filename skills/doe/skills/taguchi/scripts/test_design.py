@@ -9,7 +9,7 @@ from itertools import combinations
 from typing import Final
 
 from arrays import TABLES, imbalance, parse, verified
-from design import COVARIATE_PREFIX, assign, build, parse_spec, select
+from design import COVARIATE_PREFIX, assign, build, cell, parse_spec, select
 from run_cli import run_cli
 
 SKILL: Final = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "SKILL.md")
@@ -176,6 +176,10 @@ def test_cli_reports_a_bad_spec() -> None:
     code, out, err = run_cli("design.py", "a=1,1", "b=1,2", "c=1,2")
     assert (code, out) == (2, "")
     assert err == "error: duplicate level in factor: 'a=1,1'\n"
+
+
+def test_line_breaks_in_levels_do_not_break_the_table() -> None:
+    assert cell("two\nlines|x") == "two lines\\|x"
 
 
 if __name__ == "__main__":

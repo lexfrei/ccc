@@ -412,6 +412,11 @@ def test_steering_search_is_capped() -> None:
     assert steering.count("=") == 6
 
 
+def test_line_breaks_in_levels_do_not_break_the_table() -> None:
+    rows = [{"os": "two\nlines", "result": "10"}, {"os": "c", "result": "20"}]
+    assert "| os | two lines: 10 |" in analyze(rows, ["os"], ["result"], [], None, None)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

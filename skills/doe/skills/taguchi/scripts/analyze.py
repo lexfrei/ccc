@@ -162,7 +162,8 @@ def read_outcomes(row: Row, outcomes: Sequence[str], numeric: bool | None = None
 
 
 def _cell(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("|", "\\|")
+    """Text that stays inside its table cell."""
+    return " ".join(value.splitlines()).replace("\\", "\\\\").replace("|", "\\|")
 
 
 def _num(value: float) -> str:

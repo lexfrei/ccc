@@ -235,7 +235,8 @@ def verify(
 
 
 def _cell(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("|", "\\|")
+    """Text that stays inside its table cell."""
+    return " ".join(value.splitlines()).replace("\\", "\\\\").replace("|", "\\|")
 
 
 def render(rows: Sequence[Row], factors: Factors, forbidden: Sequence[Clause] = ()) -> str:

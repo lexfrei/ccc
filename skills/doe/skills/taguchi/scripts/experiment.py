@@ -30,7 +30,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Final, TypedDict, cast
 
-from design import COVARIATE_PREFIX, build, parse_spec, select
+from design import COVARIATE_PREFIX, build, cell, parse_spec, select
 
 STORE: Final = ".doe"
 
@@ -233,12 +233,14 @@ def describe(state: State) -> str:
             )
     names = list(state["factors"])
     lines.append("")
-    lines.append("| Run | " + " | ".join(names) + " | Results |")
+    lines.append("| Run | " + " | ".join(cell(n) for n in names) + " | Results |")
     lines.append("| --- | " + " | ".join("---" for _ in names) + " | --- |")
     for run in state["runs"]:
-        results = ", ".join(str(r) for r in run["results"]) or "—"
+        results = ", ".join(cell(r) for r in run["results"]) or "—"
         lines.append(
-            f"| {run['run']} | " + " | ".join(run["values"][n] for n in names) + f" | {results} |"
+            f"| {run['run']} | "
+            + " | ".join(cell(run["values"][n]) for n in names)
+            + f" | {results} |"
         )
     left = outstanding(state)
     lines.append("")

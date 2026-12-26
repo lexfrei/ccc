@@ -292,6 +292,18 @@ def test_blank_outcomes_and_covariates_are_refused() -> None:
             assert load("flaky-lockfile", store) == state, argv
 
 
+def test_pipes_and_line_breaks_do_not_break_the_table() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        specs = ["a|b=x|y,z\nw", "node=18,20", "cache=warm,cold"]
+        state = create("odd names", specs, "", 1, None, store)
+        record(state, 1, ["p|q\nr"], [])
+        table = [line for line in describe(state).splitlines() if line.startswith("|")]
+        assert table[0] == "| Run | a\\|b | node | cache | Results |"
+        assert table[2] == "| 1 | x\\|y | 18 | warm | p\\|q r |"
+        assert table[4] == "| 3 | z w | 18 | cold | — |"
+        assert len(table) == 6
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
