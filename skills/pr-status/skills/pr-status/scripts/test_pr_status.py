@@ -1476,10 +1476,6 @@ class BrokenResponses(unittest.TestCase):
         code, rows = self.rows(self.answer(comments=connection([untimed])))
         self.assertEqual((code, rows[0]["open_comments"]), (0, 0))
 
-    def test_a_null_the_output_only_repeats_is_repeated(self) -> None:
-        code, rows = self.rows(self.answer(title=None))
-        self.assertEqual((code, rows[0]["title"]), (0, None))
-
     def error(self, **over: object) -> object:
         code, rows = self.rows(self.answer(**over))
         self.assertEqual(code, 1)
@@ -1502,8 +1498,9 @@ class BrokenResponses(unittest.TestCase):
             rollup = {"contexts": connection(list(contexts))}
             return {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
 
-        code, rows = self.rows(self.answer(commits=commits(nameless)))
-        self.assertEqual((code, rows[0]["ci_failing"]), (0, [None]))
+        passed = {**nameless, "conclusion": "SUCCESS"}
+        code, rows = self.rows(self.answer(commits=commits(passed)))
+        self.assertEqual((code, rows[0]["ci_total"]), (0, 1))
         self.assertIn(
             "'<' not supported between instances of",
             str(self.error(commits=commits(nameless, run("lint", "FAILURE")))),
@@ -1554,7 +1551,7 @@ class BrokenResponses(unittest.TestCase):
             self.error(baseRef=base, baseRefName="feat/a"), "'NoneType' object is not subscriptable"
         )
 
-    def test_a_null_in_the_table_ends_the_run(self) -> None:
+    def test_a_null_the_table_needs_cannot_be_rendered(self) -> None:
         nameless: pr_status.CheckRun = {**run("", "FAILURE"), "name": None}
         broken: list[tuple[PullRequest, type[Exception]]] = [
             (node(title=None), AttributeError),
@@ -1567,7 +1564,37 @@ class BrokenResponses(unittest.TestCase):
             with self.assertRaises(error):
                 pr_status.render([("o/r", row)])
 
-    def test_a_null_opening_time_ends_the_run_only_without_a_human_review(self) -> None:
+    def test_a_pr_that_cannot_be_shown_is_an_error_row_among_the_others(self) -> None:
+        broken = {
+            ("o/r", 1): node(number=1, title=None),
+            ("o/r", 2): node(number=2, state=None),
+            ("o/r", 3): stacked(3, 1, 2, url=None),
+            ("o/r", 4): node(number=4, createdAt=None),
+            ("o/r", 5): node(number=5, stack={"number": 50, "size": 2}, stackEntry=None),
+        }
+        for argv in ([], ["--format", "json"]):
+            with (
+                mock.patch.object(pr_status, "gh", FakeCli(prs=broken)),
+                mock.patch.object(
+                    sys, "argv", ["pr_status.py", *(f"o/r#{n}" for n in range(1, 7)), *argv]
+                ),
+                mock.patch.object(sys, "stdout", io.StringIO()) as out,
+            ):
+                self.assertEqual(pr_status.main(), 1)
+            if argv:
+                rows = json.loads(out.getvalue())
+                self.assertEqual([r["number"] for r in rows if "error" in r], [1, 2, 3, 4, 5])
+                self.assertEqual(rows[5]["title"], "fix(x): y")
+            else:
+                lines = out.getvalue().splitlines()[2:]
+                self.assertEqual(["error: " in line for line in lines], [True] * 5 + [False])
+
+    def test_an_error_without_a_message_is_named_by_its_type(self) -> None:
+        with mock.patch.object(pr_status, "summarize", side_effect=LookupError()):
+            code, rows = self.rows(self.answer())
+        self.assertEqual((code, rows[0]["error"]), (1, "LookupError"))
+
+    def test_a_null_opening_time_is_an_error_only_without_a_human_review(self) -> None:
         with self.assertRaises(AttributeError):
             pr_status.summarize(node(createdAt=None), NOW)
         reviewed = {"nodes": [review(user("rev"), "COMMENTED", "2026-12-10T00:00:00Z")]}
@@ -1945,7 +1972,7 @@ class Order(unittest.TestCase):
             [("o/a", 1), ("o/b", 3), ("o/b", 2)],
         )
 
-    def test_a_native_stack_without_a_position_stops_the_run(self) -> None:
+    def test_a_native_stack_without_a_position_has_no_place(self) -> None:
         s = pr_status.summarize(node(stack={"number": 50, "size": 2}, stackEntry=None), NOW)
         with self.assertRaises(TypeError):
             pr_status.stack_order([("o/r", s)])

@@ -1184,9 +1184,12 @@ def main() -> int:
                 # GitHub computes mergeability on the first read; the second read usually has it
                 time.sleep(3)
                 s = summarize(fetch(repo, number), now)
+            # a row that cannot be placed or shown on its own must not cost the others
+            render(stack_order([(repo, s)]))
             rows.append((repo, s))
-        except (RuntimeError, KeyError, TypeError, ValueError) as e:
-            rows.append((repo, {"number": number, "error": str(e).splitlines()[0][:120]}))
+        except Exception as e:
+            problem = str(e) or type(e).__name__
+            rows.append((repo, {"number": number, "error": problem.splitlines()[0][:120]}))
 
     rows = stack_order(rows)
     if a.format == "json":
