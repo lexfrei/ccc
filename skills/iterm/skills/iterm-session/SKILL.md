@@ -67,9 +67,9 @@ Do not put credentials in the prompt or command. The brief reaches the `claude` 
 
 ## Sessions nobody sits in front of
 
-Pass `--unattended` when no person will be watching the new tab, as with a worker led by another session. It sets `CCC_UNATTENDED=1` through the `env` setting of the launched session, so the marker reaches the session and the teammates it spawns in split panes. The flag itself changes no permissions. Leave it out when the user intends to work in the tab.
+Pass `--unattended` when no person will be watching the new tab, as with a worker led by another session. It sets `CCC_UNATTENDED=1` through the `env` setting of the launched session, so the marker reaches the session and the teammates it spawns in split panes. The hook this plugin ships then refuses every permission prompt in that session and tells the model to rewrite the call or report to its manager. The flag grants nothing. Leave it out when the user intends to work in the tab.
 
-A prompt that still opens sends no message to anyone; `/iterm:session-watch` finds it and answers it.
+Only permission prompts are refused. A question to the user or a plan waiting for approval still stops the session without a message to anyone; `/iterm:session-watch` finds it and answers it.
 
 ## Launch and verify
 

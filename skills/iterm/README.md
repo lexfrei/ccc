@@ -1,6 +1,6 @@
 # iterm
 
-Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown, `iterm-session` for launching new top-level sessions in named worktrees, and `session-watch` for noticing and answering sessions stuck on a prompt.
+Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown, `iterm-session` for launching new top-level sessions in named worktrees, and `session-watch` for noticing and answering sessions stuck on a prompt. It also ships a hook that refuses permission prompts in sessions marked as unattended.
 
 ## Installation
 
@@ -28,6 +28,8 @@ The workflow:
 3. `scripts/open_windows.py` opens one fullscreen window per track through the iTerm2 Python API and runs `cd <repository root> && claude --resume <id>` in each tab, or `cd <launch directory>` for a session started outside any repository.
 4. Claude checks that each session registered itself, and lists what it left out and why.
 
+A session is reopened with plain `claude --resume`, so one launched with `--unattended` comes back without that marker.
+
 The clean-exit markers and the copy `claude --resume` loads are observations of Claude Code's behavior, not a documented contract. The markers were verified on Claude Code 2.1.327 and the copy on 2.1.347. `CLEAN_EXIT` defines the markers, and `CLEAN_EXIT_BOOT_WINDOW_SECONDS` defines the shutdown ambiguity window in `find_sessions.py`.
 
 The scripts run on their own from the plugin directory:
@@ -42,7 +44,7 @@ python3 skills/wake-up-neo/scripts/test_find_sessions.py
 
 Invoke with `/iterm:iterm-session`, or ask to start a task in a new iTerm session. The skill launches an independent interactive Claude Code process in a new tab, with an explicit model, repository root, worktree and task brief. It groups tabs by work track and does not substitute a child session for an in-process agent or teammate.
 
-`--unattended` marks a session nobody will sit in front of: it sets `CCC_UNATTENDED=1` through the session's `env` setting, which reaches the session and the teammates it spawns in split panes.
+`--unattended` marks a session nobody will sit in front of: it sets `CCC_UNATTENDED=1` through the session's `env` setting, which reaches the session and the teammates it spawns in split panes. The [hook below](#unattended-sessions) acts on that marker.
 
 The launcher can inspect existing windows or print a launch command without starting anything:
 
@@ -71,13 +73,46 @@ python3 skills/session-watch/scripts/test_tab.py
 
 The listing covers interactive and background sessions. Agent-team teammates in split panes are not in it. The session fields were verified on Claude Code 2.1.355.
 
-## Type checks and linting
+## Unattended sessions
 
-The Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
+The plugin installs a `PermissionRequest` hook, `scripts/unattended_deny.py`. It acts only in a session whose environment has `CCC_UNATTENDED` set to one of two values, and does nothing otherwise:
+
+| Value | Refuses |
+| --- | --- |
+| `1` | Every permission prompt in the session |
+| `agents` | Only prompts raised by subagents and in-process teammates; the lead's own prompts stay on screen |
+
+A refused call returns a message to the model: nobody is watching, do not retry the same call, name removal targets literally, and report to the manager if the action needs a human decision. The dialog may flash on screen before it closes.
+
+`iterm-session` sets the first value with `--unattended`. For a session you start yourself, pass it through the settings, because a variable exported in the shell does not reach a teammate running in its own split pane:
 
 ```bash
+claude --settings '{"env":{"CCC_UNATTENDED":"1"}}'
+```
+
+`agents` recognizes a subagent or teammate by the `agent_id` in the hook input. A teammate in its own iTerm2 split pane has none, so combine this value with `--teammate-mode in-process`.
+
+These prompts stay on screen, and `session-watch` is what catches them in a session you lead:
+
+- `AskUserQuestion` and `ExitPlanMode` raise the same event but ask a person for an answer, so the hook leaves them alone under either value. If another plugin takes over plan approval and shows the plan elsewhere, no permission request is raised at all, and the session waits inside that tool.
+- According to the Claude Code documentation, the hook is not consulted for sandbox network prompts, and MCP input requests and the folder-trust dialog can still wait. This was not tested.
+
+Hook input that is empty or malformed never turns into an approval: under `1` the prompt is still refused, and under `agents` it stays on screen.
+
+The behavior was measured on Claude Code 2.1.355 with `rm -rf "$(ls -d DIR)"`, a removal whose target comes from a command substitution. Other command shapes were not tested.
+
+```bash
+python3 scripts/test_unattended_deny.py
+```
+
+## Type checks and linting
+
+The hook and the Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
+
+```bash
+uvx mypy --strict scripts/*.py
 uvx --with iterm2 mypy --strict skills/session-watch/scripts/*.py
 uvx --with iterm2 mypy --strict skills/iterm-session/scripts/*.py skills/iterm-session/tests/*.py
-uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN skills/session-watch skills/iterm-session
-uvx ruff format --isolated --line-length 100 --check skills/session-watch skills/iterm-session
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts skills/session-watch skills/iterm-session
+uvx ruff format --isolated --line-length 100 --check scripts skills/session-watch skills/iterm-session
 ```
