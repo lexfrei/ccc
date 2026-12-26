@@ -138,10 +138,12 @@ def classify(columns: Sequence[str], outcomes: Sequence[str], covariates: Sequen
 
 
 def to_number(text: str) -> float | None:
+    """The number a cell spells; `nan` spells none."""
     try:
-        return float(text)
+        number = float(text)
     except ValueError:
         return None
+    return None if math.isnan(number) else number
 
 
 def is_binary(rows: Sequence[Row], outcomes: Sequence[str], forced: OutcomeType = "auto") -> bool:
@@ -180,6 +182,8 @@ def read_outcomes(row: Row, outcomes: Sequence[str], numeric: bool | None = None
                 raise ValueError(f"outcome {value!r} is neither a number nor pass/fail")
             values.append(1.0 if word in FAIL_WORDS else 0.0)
         elif number is not None:
+            if math.isinf(number):
+                raise ValueError(f"outcome {value!r} is not a finite number")
             values.append(number)
         elif word in BINARY_WORDS:
             values.append(None)

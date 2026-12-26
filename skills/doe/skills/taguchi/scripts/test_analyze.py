@@ -462,6 +462,17 @@ def test_only_the_documented_goals_are_accepted() -> None:
         assert f"pass --goal target=VALUE (got '{goal}')" in refusal(sheet, "--goal", goal)
 
 
+def test_an_outcome_that_measured_nothing_is_not_averaged() -> None:
+    assert "outcome 'nan' is neither a number nor pass/fail" in refusal("os,y\na,nan\nb,2\n")
+    assert "outcome 'inf' is not a finite number" in refusal("os,y\na,inf\nb,2\n")
+    assert "outcome '1e999' is not a finite number" in refusal("os,y\na,1e999\nb,2\n")
+
+
+def test_a_level_named_nan_does_not_scramble_the_order() -> None:
+    rows = [{"mode": level} for level in ("nan", "8", "1")]
+    assert list(level_means(rows, "mode", [1.0, 2.0, 3.0])) == ["nan", "8", "1"]
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
