@@ -27,6 +27,7 @@ import random
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from decimal import Decimal
 from itertools import product
 from typing import Final, Literal, NamedTuple
 
@@ -197,16 +198,26 @@ def _cell(value: str) -> str:
     return " ".join(value.splitlines()).replace("\\", "\\\\").replace("|", "\\|")
 
 
-def _num(value: float) -> str:
+def _num(value: float, tolerance: float = 0.0) -> str:
     """Fixed point, because 1.34e+08 is a mean nobody can act on.
 
     %g flips to an exponent once the value passes its precision, which is the
     range an RSS in bytes or a latency in microseconds lives in. Only genuinely
-    huge or tiny values keep the exponent.
+    huge or tiny values keep the exponent. A value below 0.1 gets four
+    significant digits, and one within `tolerance` of zero is zero.
     """
+    if abs(value) <= tolerance:
+        return "0"
+    if 1e-4 <= abs(value) < 0.1:
+        return f"{value:.4g}"
     if value and not 1e-4 <= abs(value) < 1e12:
         return f"{value:.6g}"
     return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def _as_recorded(value: float) -> str:
+    """Every digit of a repeat, without an exponent."""
+    return format(Decimal(repr(value)).normalize(), "f")
 
 
 def censored_report(
@@ -221,10 +232,11 @@ def censored_report(
         "| --- | --- | --- | --- |",
     ]
     scores = [1.0 if flag else 0.0 for flag in censored]
-    effects = measure_effects(rows, factors, scores, rounding(scores))
+    tolerance = rounding(scores)
+    effects = measure_effects(rows, factors, scores, tolerance)
     for delta, factor, means, p_value in effects:
         cells = ", ".join(f"{_cell(lv)}: {_num(value)}" for lv, value in means.items())
-        lines.append(f"| {_cell(factor)} | {cells} | {_num(delta)} | {p_value:.3f} |")
+        lines.append(f"| {_cell(factor)} | {cells} | {_num(delta, tolerance)} | {p_value:.3f} |")
     ranked = sorted(effects, reverse=True, key=lambda effect: (effect.delta, effect.factor))
     lines.append("")
     lines.append(
@@ -302,9 +314,16 @@ def spread(means: Mapping[str, float]) -> float:
     return max(means.values()) - min(means.values())
 
 
+# Adding n numbers in any order errs by at most (n - 1) * 2**-53 of the sum of
+# their magnitudes (Higham, "Accuracy and Stability of Numerical Algorithms",
+# section 4.2), so a mean errs by about n * 1.1e-16 of the largest one. This
+# leaves room for thousands of runs and stays far below what a sheet can record.
+RELATIVE_ROUNDING: Final = 1e-12
+
+
 def rounding(scores: Sequence[float]) -> float:
-    """How far two sums of the same scores can drift apart by order alone."""
-    return 1e-12 * max(abs(score) for score in scores)
+    """The difference between two means of these scores that rounding alone can make."""
+    return RELATIVE_ROUNDING * max(abs(score) for score in scores)
 
 
 def decibel_rounding(values: Sequence[float], goal: str) -> float:
@@ -314,7 +333,7 @@ def decibel_rounding(values: Sequence[float], goal: str) -> float:
     ratio subtracts, so its error grows as the mean or the deviation gets small
     beside the repeats.
     """
-    error = 1e-12
+    error = RELATIVE_ROUNDING
     if goal == "target":
         n = len(values)
         mean = sum(values) / n
@@ -498,6 +517,7 @@ def steer_to_target(
     combinations = product(*(list(mean_effects[f]) for f in steering))
     miss, predicted, choice = min(map(predict, combinations), key=lambda best: best.miss)
     stable = [f for f in factors if f not in steering]
+    tolerance = rounding([target, *(value for values in per_run for value in values)])
     lines = [
         f"Two-step answer for target={_num(target)} — stability first, mean second: "
         "a knob that steers the mean and moves S/N as well bakes the noise in.\n",
@@ -512,8 +532,8 @@ def steer_to_target(
         "stability; set to land on the target.\n",
         "Predicted optimum: "
         + assignment(factors, choice)
-        + f" — predicted mean {_num(predicted)} against a target of {_num(target)} "
-        f"(miss {_num(miss)}). It is usually not a row of the array — the array "
+        + f" — predicted mean {_num(predicted, tolerance)} against a target of {_num(target)} "
+        f"(miss {_num(miss, tolerance)}). It is usually not a row of the array — the array "
         "sampled, the analysis extrapolated.",
     ]
     lines.extend(notes)
@@ -589,7 +609,7 @@ def signal_table(
         "| --- | --- | --- |",
     ]
     for i, values in enumerate(per_run):
-        shown = ", ".join(f"{v:g}" for v in values)
+        shown = ", ".join(_as_recorded(v) for v in values)
         lines.append(f"| {numbers[i]} | {shown} | {scores[i]:.2f} |")
     lines.append("")
     return lines
@@ -609,7 +629,7 @@ def noise_summary(per_run: Sequence[Sequence[float]], goal: str | None) -> str:
     )
 
 
-def effects_table(effects: Sequence[Effect], unit: str) -> list[str]:
+def effects_table(effects: Sequence[Effect], unit: str, tolerance: float) -> list[str]:
     width = max(len(effect.means) for effect in effects)
     lines = [
         f"Main effects ({unit}):\n",
@@ -620,7 +640,9 @@ def effects_table(effects: Sequence[Effect], unit: str) -> list[str]:
         cells = [f"{_cell(lv)}: {_num(value)}" for lv, value in means.items()]
         cells += [""] * (width - len(cells))
         lines.append(
-            f"| {_cell(factor)} | " + " | ".join(cells) + f" | {_num(delta)} | {p_value:.3f} |"
+            f"| {_cell(factor)} | "
+            + " | ".join(cells)
+            + f" | {_num(delta, tolerance)} | {p_value:.3f} |"
         )
     lines.append("")
     expected_lucky = 0.05 * len(effects)
@@ -673,7 +695,7 @@ def covariate_report(
     lines = [
         f"Covariate `{covariate}`: "
         + ", ".join(f"{k}={_num(v)}" for k, v in means.items())
-        + f" (spread {_num(spread(means))})."
+        + f" (spread {_num(spread(means), tolerance)})."
     ]
     if spread(means) > tolerance and spread(means) >= biggest * 0.5:
         lines.append(
@@ -752,7 +774,7 @@ def analyze(
         decibel_rounding(values, goal) if goal else rounding(values) for values in per_run
     )
     effects = measure_effects(rows, factors, scores, tolerance)
-    lines.extend(effects_table(effects, unit))
+    lines.extend(effects_table(effects, unit, tolerance))
     ranked = sorted(effects, reverse=True, key=lambda effect: effect.delta)
     lines.append("Ranked by effect size: " + ", ".join(e.factor for e in ranked) + ".\n")
 

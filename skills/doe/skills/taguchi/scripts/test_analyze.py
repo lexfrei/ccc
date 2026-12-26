@@ -737,6 +737,54 @@ def test_a_stable_negative_outcome_is_scored_by_the_target_ratio() -> None:
     assert math.isclose(signal_to_noise([99.0, 101.0], "target"), expected)
 
 
+def table_row(text: str, factor: str, *argv: str) -> str:
+    code, out, err = report_on(text, *argv)
+    assert code == 0, err
+    return next(line for line in out.splitlines() if line.startswith(f"| {factor} |"))
+
+
+def test_small_means_keep_four_significant_digits() -> None:
+    # lo: (0.00012 + 0.00014) / 2 = 0.00013, hi: (0.00016 + 0.00024) / 2 = 0.0002.
+    sheet = "k,n,result\nlo,x,0.00012\nlo,y,0.00014\nhi,x,0.00016\nhi,y,0.00024\n"
+    assert table_row(sheet, "k").startswith("| k | lo: 0.00013 | hi: 0.0002 | 7e-05 |")
+    # (0.0123456 + 0.0123458) / 2 = 0.0123457, and 0.5 + 1/3 keeps its four decimals.
+    sheet = "k,result\nlo,0.0123456\nlo,0.0123458\nhi,0.5\nhi,0.1666666\n"
+    assert table_row(sheet, "k").startswith("| k | lo: 0.01235 | hi: 0.3333 | 0.321 |")
+
+
+def test_a_delta_that_is_only_rounding_prints_as_zero() -> None:
+    # (0.1 + 0.7) / 2 and (0.3 + 0.5) / 2 are both 0.4 and differ by 5.55e-17 in floats.
+    sheet = "k,n,result\nlo,x,0.1\nlo,y,0.7\nhi,x,0.3\nhi,y,0.5\n"
+    assert table_row(sheet, "k").startswith("| k | lo: 0.4 | hi: 0.4 | 0 |")
+
+
+def test_the_size_of_a_rounding_error_follows_the_repeats() -> None:
+    # Every run mean is 0 and every ratio is 0 dB, see the test on ties.
+    factors, outcomes = ["a", "b", "c", "d"], ["y1", "y2", "y3"]
+    rows = [{**row, "cov_t": row["a"]} for row in cancelling("0.1,0.2,-0.3", "0.3,-0.2,-0.1")]
+    report = analyze(rows, factors, outcomes, ["cov_t"], None, None)
+    assert "| 0 | 1.000 |" in next(x for x in report.splitlines() if x.startswith("| a |"))
+    assert "(spread 0)" in report
+    rows = cancelling("0,0.1,0.2", "0,0.3,0.6")
+    report = analyze(rows, factors, outcomes, [], "target", 1.0)
+    assert "| 0 | 1.000 |" in next(x for x in report.splitlines() if x.startswith("| a |"))
+
+
+def test_a_predicted_mean_that_cancels_prints_as_zero() -> None:
+    # Run means 0.2, -0.2, 0.1, 0.1, grand mean 0.05. The steadiest levels are a=1 with
+    # mean 0, b=2 with -0.05 and c=1 with 0.15: 0.05 - 0.05 - 0.1 + 0.1 = 0.
+    text = "a,b,c,y1,y2\n1,1,1,0.1,0.3\n1,2,2,-0.3,-0.1\n2,1,2,-0.1,0.3\n2,2,1,0.0,0.2\n"
+    out = report_on(text, "--goal", "target=0", "--outcome", "y1", "--outcome", "y2").out
+    assert "a=1, b=2, c=1 — predicted mean 0 against a target of 0 (miss 0)" in out
+
+
+def test_repeats_are_shown_as_recorded() -> None:
+    sheet = "k,y1,y2\nlo,134217728,134217729.5\nhi,1e6,0.0000125\n"
+    out = report_on(sheet, "--goal", "minimize").out
+    assert "| 1 | 134217728, 134217729.5 |" in out
+    assert "| 2 | 1000000, 0.0000125 |" in out
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
