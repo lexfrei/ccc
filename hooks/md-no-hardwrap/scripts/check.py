@@ -18,7 +18,12 @@ Reads the Claude Code hook protocol JSON from stdin:
 Exit codes per the Claude Code hook contract:
 
     0  -> allow tool call to proceed
+    1  -> hook input could not be read; stderr names the problem, nothing is blocked
     2  -> block tool call; stderr is shown to the model
+
+Bytes that are not valid UTF-8 end in exit 1 only where Python decodes stdin
+strictly, as 3.9 does in a UTF-8 locale. Python 3.15, and 3.9 in the C locale,
+escape such bytes, and the text is then judged like any other.
 
 We only care about Write/Edit/MultiEdit targeting markdown files. For Edit /
 MultiEdit the body we check is the `new_string` (per-hunk) -- a single hunk on
@@ -61,33 +66,38 @@ from __future__ import annotations
 import json
 import re
 import sys
-from typing import NamedTuple
+from typing import Final, NamedTuple
+
+
+class ToolCall(NamedTuple):
+    file_path: str
+    bodies: list[str]
 
 
 class Violation(NamedTuple):
     start_line: int  # 1-based, first line of the offending paragraph
-    end_line: int    # 1-based, last line of the offending paragraph
-    text: str        # paragraph contents joined with " | " for the error msg
+    end_line: int  # 1-based, last line of the offending paragraph
+    text: str  # paragraph contents joined with " | " for the error msg
 
 
 # Compiled regexes for line classification. All anchored at the start of the
 # (left-stripped) line because indentation is handled separately for code-block
 # detection.
-_RE_HEADING = re.compile(r"^#{1,6}\s")
-_RE_UNORDERED_LIST = re.compile(r"^\s*[-*+]\s")
-_RE_ORDERED_LIST = re.compile(r"^\s*\d+\.\s")
-_RE_BLOCKQUOTE = re.compile(r"^\s*>")
-_RE_TABLE_ROW = re.compile(r"^\s*\|")
+_RE_HEADING: Final[re.Pattern[str]] = re.compile(r"^#{1,6}\s")
+_RE_UNORDERED_LIST: Final[re.Pattern[str]] = re.compile(r"^\s*[-*+]\s")
+_RE_ORDERED_LIST: Final[re.Pattern[str]] = re.compile(r"^\s*\d+\.\s")
+_RE_BLOCKQUOTE: Final[re.Pattern[str]] = re.compile(r"^\s*>")
+_RE_TABLE_ROW: Final[re.Pattern[str]] = re.compile(r"^\s*\|")
 # Setext underlines: ===== or ----- (treat as non-paragraph so the preceding
 # title line still gets paired with its underline without triggering)
-_RE_SETEXT_UNDERLINE = re.compile(r"^\s*(=+|-+)\s*$")
-_RE_ADMONITION_OPENER = re.compile(r"^\s*(\?\?\?|!!!)")
-_RE_HTML_BLOCK = re.compile(r"^\s*</?[a-zA-Z][^>]*>?\s*$")
-_RE_HTML_COMMENT_OPEN = re.compile(r"^\s*<!--")
-_RE_HTML_COMMENT_CLOSE = re.compile(r"-->\s*$")
-_RE_FENCE = re.compile(r"^\s*(```|~~~)")
-_RE_HR = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
-_RE_FRONT_MATTER = re.compile(r"^\s*(---|\+\+\+)\s*$")
+_RE_SETEXT_UNDERLINE: Final[re.Pattern[str]] = re.compile(r"^\s*(=+|-+)\s*$")
+_RE_ADMONITION_OPENER: Final[re.Pattern[str]] = re.compile(r"^\s*(\?\?\?|!!!)")
+_RE_HTML_BLOCK: Final[re.Pattern[str]] = re.compile(r"^\s*</?[a-zA-Z][^>]*>?\s*$")
+_RE_HTML_COMMENT_OPEN: Final[re.Pattern[str]] = re.compile(r"^\s*<!--")
+_RE_HTML_COMMENT_CLOSE: Final[re.Pattern[str]] = re.compile(r"-->\s*$")
+_RE_FENCE: Final[re.Pattern[str]] = re.compile(r"^\s*(```|~~~)")
+_RE_HR: Final[re.Pattern[str]] = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
+_RE_FRONT_MATTER: Final[re.Pattern[str]] = re.compile(r"^\s*(---|\+\+\+)\s*$")
 # Badge / image-link rows: canonical GitHub README layout puts one shield or
 # image per line as a column. The lines collectively look like a "paragraph"
 # (no blank lines between, no list-marker prefix), so they would otherwise
@@ -96,8 +106,8 @@ _RE_FRONT_MATTER = re.compile(r"^\s*(---|\+\+\+)\s*$")
 # collapsing them onto one line would be wrong. A MIXED paragraph (some
 # badges, some prose) still triggers, because that's almost certainly a
 # wrapped-prose bug rather than an intentional layout.
-_RE_BADGE_ROW = re.compile(r"^\s*\[!\[")  # [![alt](img)](href)
-_RE_IMAGE_ROW = re.compile(r"^\s*!\[")    # ![alt](img) without surrounding link
+_RE_BADGE_ROW: Final[re.Pattern[str]] = re.compile(r"^\s*\[!\[")  # [![alt](img)](href)
+_RE_IMAGE_ROW: Final[re.Pattern[str]] = re.compile(r"^\s*!\[")  # ![alt](img), no link around
 # Admonition CONTENT is indented under the opener. We treat 4-space-indented
 # continuation lines as still inside the admonition -- they ARE prose and
 # multi-line indented prose is still a hardwrap. So indent does NOT escape the
@@ -136,9 +146,7 @@ def classify_non_paragraph(line: str) -> bool:
         return True
     if _RE_HTML_BLOCK.match(line):
         return True
-    if _RE_HR.match(line):
-        return True
-    return False
+    return bool(_RE_HR.match(line))
 
 
 def find_violations(content: str) -> list[Violation]:
@@ -163,19 +171,22 @@ def find_violations(content: str) -> list[Violation]:
 
     def close_paragraph(end_line_inclusive: int) -> None:
         nonlocal para_start, para_lines
-        if para_start is not None and len(para_lines) > 1:
-            # Exempt paragraphs whose every line is a badge / image row -- the
-            # canonical README shields stack is one-per-line by convention,
-            # not a hardwrap. A mixed paragraph (some badges, some prose) is
-            # still a violation; that's almost always wrapped prose.
-            if not all(is_badge_or_image_row(line) for line in para_lines):
-                violations.append(
-                    Violation(
-                        start_line=para_start,
-                        end_line=end_line_inclusive,
-                        text=" | ".join(s.strip() for s in para_lines),
-                    )
+        # Exempt paragraphs whose every line is a badge / image row -- the
+        # canonical README shields stack is one-per-line by convention,
+        # not a hardwrap. A mixed paragraph (some badges, some prose) is
+        # still a violation; that's almost always wrapped prose.
+        if (
+            para_start is not None
+            and len(para_lines) > 1
+            and not all(is_badge_or_image_row(line) for line in para_lines)
+        ):
+            violations.append(
+                Violation(
+                    start_line=para_start,
+                    end_line=end_line_inclusive,
+                    text=" | ".join(s.strip() for s in para_lines),
                 )
+            )
         para_start = None
         para_lines = []
 
@@ -248,59 +259,63 @@ def truncate(text: str, limit: int = 160) -> str:
     return text[: limit - 1] + "…"
 
 
-def main() -> int:
-    try:
-        data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        # If we can't parse the hook payload, don't block -- let Claude proceed
-        # and surface the issue elsewhere.
-        return 0
+def parse_event(event: object) -> ToolCall | None:
+    """Return the target file and the text going into it.
 
-    # Defensive: stdin parsed but isn't a JSON object (`null`, `42`, `[...]`,
-    # `"string"`). The hook protocol always sends an object, but a corrupt or
-    # mock payload shouldn't crash the script with AttributeError -- it should
-    # quietly allow the tool through, same as a JSONDecodeError.
-    if not isinstance(data, dict):
-        return 0
+    None means there is nothing to check: another tool, or a payload whose
+    shape does not match the protocol.
+    """
+    if not isinstance(event, dict):
+        return None
 
-    tool_name = data.get("tool_name", "")
+    tool_name: object = event.get("tool_name", "")
     if tool_name not in ("Write", "Edit", "MultiEdit"):
-        return 0
+        return None
 
-    tool_input = data.get("tool_input") or {}
+    tool_input: object = event.get("tool_input")
     if not isinstance(tool_input, dict):
-        return 0
+        return None
 
-    file_path = tool_input.get("file_path") or ""
+    file_path: object = tool_input.get("file_path")
     if not isinstance(file_path, str):
-        return 0
-
-    if not file_path.lower().endswith((".md", ".markdown", ".mdx", ".md.gotmpl")):
-        return 0
+        return None
 
     # Write supplies "content"; Edit supplies "new_string"; MultiEdit supplies
     # "edits" with per-hunk "new_string". All three are matched by the
     # PreToolUse matcher in hooks.json, so all three branches are live code.
-    candidates: list[str] = []
-
-    if "content" in tool_input and isinstance(tool_input["content"], str):
-        candidates.append(tool_input["content"])
-
-    if "new_string" in tool_input and isinstance(tool_input["new_string"], str):
-        candidates.append(tool_input["new_string"])
-
-    edits = tool_input.get("edits")
+    supplied: list[object] = [tool_input.get("content"), tool_input.get("new_string")]
+    edits: object = tool_input.get("edits")
     if isinstance(edits, list):
-        for edit in edits:
-            if isinstance(edit, dict):
-                ns = edit.get("new_string")
-                if isinstance(ns, str):
-                    candidates.append(ns)
+        supplied.extend(edit.get("new_string") for edit in edits if isinstance(edit, dict))
+
+    return ToolCall(file_path, [body for body in supplied if isinstance(body, str)])
+
+
+def main() -> int:
+    if sys.stdin is None:
+        sys.exit("md-no-hardwrap: hook input not checked: stdin is closed")
+    # json.load stays in this frame: one call deeper, Python 3.9 would refuse
+    # input nested one level less than it does here.
+    try:
+        event: object = json.load(sys.stdin)
+    except json.JSONDecodeError:
+        # If we can't parse the hook payload, don't block -- let Claude proceed
+        # and surface the issue elsewhere.
+        return 0
+    except (OSError, ValueError, RecursionError) as exc:
+        sys.exit(f"md-no-hardwrap: hook input not checked: {type(exc).__name__}: {exc}")
+
+    call = parse_event(event)
+    if call is None:
+        return 0
+
+    if not call.file_path.lower().endswith((".md", ".markdown", ".mdx", ".md.gotmpl")):
+        return 0
 
     all_violations: list[Violation] = []
 
-    for cand in candidates:
-        all_violations.extend(find_violations(cand))
+    for body in call.bodies:
+        all_violations.extend(find_violations(body))
 
     if not all_violations:
         return 0
@@ -315,7 +330,7 @@ def main() -> int:
     )
     lines_out.append("Reflow each multi-line paragraph onto a single line, then retry.")
     lines_out.append("")
-    lines_out.append(f"File: {file_path}")
+    lines_out.append(f"File: {call.file_path}")
     lines_out.append("Offending paragraphs (line ranges relative to the supplied content):")
     for v in all_violations[:5]:
         lines_out.append(f"  - lines {v.start_line}-{v.end_line}: {truncate(v.text)}")
