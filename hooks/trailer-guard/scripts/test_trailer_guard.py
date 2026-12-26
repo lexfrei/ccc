@@ -1035,12 +1035,153 @@ def test_the_hint_on_a_detached_head_has_a_placeholder() -> None:
         assert "branch.<branch>.trailerGuardBase" in err
 
 
+def test_only_a_trailer_line_counts() -> None:
+    session = "Claude-Session: https://x/y"
+    for message, code in (
+        (f"feat: a\n\nReject the Claude-Session line.\n\n{SIGNOFF}\n", 0),
+        (f"feat: drop claude-session lines\n\n{SIGNOFF}\n", 0),
+        ("feat: a\n\nExplain the Signed-off-by rule.\n", 2),
+        ("feat: a\n\nSee Signed-off-by: Test User <test@example.com> below.\n", 2),
+        ("feat: a\n\nSigned-off-by: lines are required.\n", 2),
+        (f"feat: a\n\n{SIGNOFF.lower()}\n", 0),
+        (f"feat: a\n\n{SIGNOFF}\n\nChange-Id: I1\n", 0),
+        (f"feat: a\n\n{session}\n\n{SIGNOFF}\n", 2),
+        (f"feat: a\n\n{SIGNOFF}\n{session.upper()}\n", 2),
+        (f"feat: a\n\n{SIGNOFF}\nClaude-Session : https://x/y\n", 2),
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_repo(tmp)
+            commit(repo, message)
+            result = run_hook(repo, command="git push", event="PreToolUse")
+            assert result[0] == code, (message, result)
+
+
+def test_a_base_that_only_mentions_signoffs_does_not_require_them() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp, base_signed=False)
+        git(repo, "commit", "--quiet", "--amend", "--message", "docs: drop Signed-off-by")
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        commit(repo, "feat: unsigned\n")
+        assert run_hook(repo) == (0, "")
+
+
+def message_after_repair(
+    message: str, email: str = "test@example.com", config: dict[str, str] | None = None
+) -> str:
+    """The message once the printed recipe has run; the hook has to be content with it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        git(repo, "config", "user.email", email)
+        commit(repo, message, author=f"Test User <{email.swapcase()}>")
+        for name, value in (config or {}).items():
+            git(repo, "config", name, value)
+        code, err = run_hook(repo)
+        assert code == 2, (message, err)
+        recipe = recipe_from(err)
+        done = subprocess.run(recipe, shell=True, cwd=repo, env=GIT_ENV, capture_output=True)
+        assert done.returncode == 0, (recipe, done.stderr)
+        code, err = run_hook(repo)
+        assert code == 0, (message, err)
+        show = ["git", "-C", repo, "log", "-1", "--encoding=UTF-8", "--format=%B"]
+        shown = subprocess.run(show, env=GIT_ENV, capture_output=True, check=True)
+        return shown.stdout.decode().strip()
+
+
+def test_the_recipe_repairs_whatever_the_guard_reports() -> None:
+    session = "Claude-Session: https://x/y"
+    other = "Signed-off-by: Someone Else <else@example.org>"
+    for message, repaired in (
+        ("feat: a", f"feat: a\n\n{SIGNOFF}"),
+        ("feat: a\n\ntext\n---\nmore", f"feat: a\n\ntext\n---\nmore\n\n{SIGNOFF}"),
+        (f"feat: a\n\n{SIGNOFF}\n{session.lower()}", f"feat: a\n\n{SIGNOFF}"),
+        (f"feat: a\n\n{session}\n\n{SIGNOFF}", f"feat: a\n\n{SIGNOFF}"),
+        (
+            f"feat: a\n\n{SIGNOFF}\nReviewed-by: R <r@example.org>\n{session}",
+            f"feat: a\n\nReviewed-by: R <r@example.org>\n{SIGNOFF}",
+        ),
+        (f"feat: a\n\n{SIGNOFF}\n{SIGNOFF}\n{session}", f"feat: a\n\n{SIGNOFF}"),
+        *(
+            (f"feat: a\n\n{variant}\n{session}", f"feat: a\n\n{SIGNOFF}")
+            for variant in (
+                SIGNOFF.replace(":", " :"),
+                SIGNOFF.replace(": ", ":"),
+                SIGNOFF.replace(": ", ":  "),
+                SIGNOFF.replace("Test User", "T. User"),
+                SIGNOFF + "  ",
+            )
+        ),
+        (f"feat: a\n\ntext\r{session}\rmore", f"feat: a\n\ntext\nmore\n\n{SIGNOFF}"),
+        (f"feat: a\n\ntext\n\x0c{session}", f"feat: a\n\ntext\n\n{SIGNOFF}"),
+        (f"feat: a\r\n\r\nb\r\nc\r\n\r\n{session}\r", f"feat: a\n\nb\nc\n\n{SIGNOFF}"),
+        (f"feat: a\n\n{other}\n{session}", f"feat: a\n\n{other}\n{SIGNOFF}"),
+        (
+            f"feat: a\n\nReviewed-by: R <r@example.org>\nClaude-Session:\n https://x/y\n{SIGNOFF}",
+            f"feat: a\n\nReviewed-by: R <r@example.org>\n{SIGNOFF}",
+        ),
+        (
+            f"feat: a\n\nNo Claude-Session here, $HOME `id` \"q\" 'q' \\t é.\n\n{session}",
+            f"feat: a\n\nNo Claude-Session here, $HOME `id` \"q\" 'q' \\t é.\n\n{SIGNOFF}",
+        ),
+    ):
+        assert message_after_repair(message + "\n") == repaired, message
+
+
+def test_the_recipe_does_not_depend_on_the_configuration() -> None:
+    alias = {
+        "trailer.sign.key": "Signed-off-by: ",
+        "trailer.sign.ifmissing": "add",
+        "trailer.sign.ifexists": "doNothing",
+        "trailer.sign.command": "echo 'Test User <test@example.com>'",
+    }
+    for config in (
+        {"trailer.separators": "=:"},
+        {"commit.cleanup": "strip"},
+        alias,
+    ):
+        repaired = message_after_repair("feat: é\n\n#1 is fixed\ntext\n", config=config)
+        assert repaired == f"feat: é\n\n#1 is fixed\ntext\n\n{SIGNOFF}", config
+
+
+def test_shown_signatures_stay_out_of_the_repaired_message() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        # Run without the rebase, which would put the real git first on PATH.
+        step = shlex.split(recipe_from(run_hook(repo)[1]))[-1]
+        env = fake_git(tmp, SHOWS_SIGNATURES)
+        subprocess.run(step, shell=True, cwd=repo, env=env, capture_output=True, check=True)
+        show = ["git", "-C", repo, "log", "-1", "--format=%B"]
+        shown = subprocess.run(show, env=GIT_ENV, capture_output=True, text=True, check=True)
+        assert shown.stdout.strip() == f"feat: lower leaks\n\n{SIGNOFF}"
+
+
+def test_the_recipe_goes_through_a_commit_without_changes() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        git(repo, "commit", "--quiet", "--allow-empty", "--message", "chore: trigger")
+        code, err = run_hook(repo)
+        assert code == 2, err
+        done = subprocess.run(
+            recipe_from(err), shell=True, cwd=repo, env=GIT_ENV, capture_output=True, text=True
+        )
+        assert done.returncode == 0, done.stderr
+        assert run_hook(repo) == (0, "")
+
+
+def test_the_recipe_survives_shell_characters_in_the_address() -> None:
+    session = "Claude-Session: https://x/y"
+    for email in ("o'brien@example.com", "a$b@example.com", "a`b`@example.com"):
+        repaired = message_after_repair(f"feat: a\n\n{session}\n", email=email)
+        assert repaired == f"feat: a\n\n{SIGNOFF}", email
+
+
 def test_control_bytes_in_a_message_hide_nothing() -> None:
     session = "Claude-Session: https://x/y\n"
     for message in (
         f"feat: body\n\n{SIGNOFF}\n\x1e\n{session}",
         f"feat: body\n\n{SIGNOFF}\n\x1f\x1f\n{session}",
         f"feat: split \x1f subject\n\n{SIGNOFF}\n{session}",
+        f"feat: body\n\ntext\r{session}{SIGNOFF}\n",
     ):
         with tempfile.TemporaryDirectory() as tmp:
             repo = make_repo(tmp)
@@ -1049,6 +1190,16 @@ def test_control_bytes_in_a_message_hide_nothing() -> None:
             code, err = run_hook(repo, command="git push", event="PreToolUse")
             assert code == 2, (message, err)
             assert "1 commit carries a Claude-Session line" in err, (message, err)
+
+
+def test_every_control_byte_ends_a_line() -> None:
+    codes = [code for code in (*range(1, 32), 127) if chr(code) not in "\t\n"]
+    for code in codes:
+        assert trailer_guard.SESSION_RE.search(f"text{chr(code)}Claude-Session: x"), code
+    assert not trailer_guard.SESSION_RE.search("text\tClaude-Session: x")
+    message = "feat: a\n\n" + "".join(f"t{c}{chr(c)}Claude-Session: https://x\n" for c in codes)
+    lines = "\n".join(f"t{code}" for code in codes)
+    assert message_after_repair(message) == f"feat: a\n\n{lines}\n\n{SIGNOFF}"
 
 
 # What `log.showSignature` does to a signed commit, without needing a key.

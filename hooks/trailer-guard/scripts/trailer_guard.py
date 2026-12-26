@@ -53,6 +53,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from typing import Final, NamedTuple
@@ -67,7 +68,17 @@ BASE_SCAN: Final[int] = 20
 OVERRIDE_KEY: Final[str] = "trailerGuardBase"
 DISABLE_COMMAND: Final[str] = "claude plugin disable trailer-guard@claude-code-companions"
 
-SESSION_RE: Final[re.Pattern[str]] = re.compile(r"claude-session", re.IGNORECASE)
+SESSION_KEY: Final[str] = "claude-session"
+# A trailer is a line that starts with the key and a colon, so prose that names
+# one does not count. Not git's own notion of a trailer, which is limited to the
+# last paragraph: a session URL one paragraph higher is published all the same.
+# A control byte ends a line here just as a line feed does, or it could hide the
+# key. The repair recipe has to find the same session lines as SESSION_RE.
+LINE_FLAGS: Final[re.RegexFlag] = re.ASCII | re.IGNORECASE | re.MULTILINE
+SESSION_RE: Final[re.Pattern[str]] = re.compile(
+    rf"(?:^|[\x01-\x08\x0b-\x1f\x7f]){SESSION_KEY}[ \t]*:", LINE_FLAGS
+)
+SIGNOFF_RE: Final[re.Pattern[str]] = re.compile(rf"^{TRAILER}[ \t]*:.*<[^<>\n]+>", LINE_FLAGS)
 # Publishing is decided on what the line runs, not on what it mentions. The
 # text zones come out first: a heredoc body, and any quoted argument holding
 # more than one word. A quoted single word is an argument, not prose, so it
@@ -426,7 +437,7 @@ def signs_off(root: str, base: str) -> bool:
     the trailer check happens here instead.
     """
     recent = git(["log", "--no-merges", f"-{BASE_SCAN}", "--format=%B", base], root)
-    return TRAILER in recent
+    return SIGNOFF_RE.search(recent) is not None
 
 
 def own_commits(root: str, layer: Layer, me: str) -> list[Commit]:
@@ -444,12 +455,27 @@ def own_commits(root: str, layer: Layer, me: str) -> list[Commit]:
 
 
 def repair_recipe(base: str, me: str) -> str:
+    # The author's sign-off is dropped first, because `commit --signoff` adds a
+    # second one when another trailer follows it. It is recognized by the address,
+    # since spacing and the name may differ. A dropped session line takes its
+    # folded continuation lines along.
     fix = (
-        'git log -1 --format=%B | sed -e "/^Claude-Session:/d" | git commit --amend --signoff -F -'
+        "git log -1 --no-show-signature --encoding=UTF-8 --format=%B | LC_ALL=C awk "
+        '"{sub(/\\r\\$/, \\"\\"); gsub(/[\\001-\\010\\013-\\037\\177]/, \\"\\n\\"); print}" | '
+        'WHO="$(git var GIT_COMMITTER_IDENT)" LC_ALL=C awk "'
+        'BEGIN {mail = tolower(ENVIRON[\\"WHO\\"]); sub(/^[^<]*/, \\"\\", mail); '
+        'sub(/>.*/, \\">\\", mail)} '
+        "{line = tolower(\\$0)} "
+        f"line ~ /^{SESSION_KEY}[ \\t]*:/ {{drop = 1; next}} "
+        "drop && /^[ \\t]/ {next} {drop = 0} "
+        'line ~ /^signed-off-by[ \\t]*:/ && index(line, mail) {next} {print}" | '
+        "git -c i18n.commitEncoding=UTF-8 -c trailer.separators=: "
+        "commit --amend --allow-empty --cleanup=whitespace --signoff -F -"
     )
     if me:
-        fix = f'if [ "$(git log -1 --format=%ae)" = "{me}" ]; then {fix}; fi'
-    return f"git rebase {base} --exec '{fix}'"
+        author = 'git log -1 --no-show-signature --format=%ae | tr "[:upper:]" "[:lower:]"'
+        fix = f'if [ "$({author})" = {shlex.quote(me.lower())} ]; then {fix}; fi'
+    return f"git rebase {base} --exec {shlex.quote(fix)}"
 
 
 def plural(count: int, singular: str, plural_form: str) -> str:
@@ -459,7 +485,7 @@ def plural(count: int, singular: str, plural_form: str) -> str:
 def defects(root: str, layer: Layer, me: str, dco: bool) -> Defects:
     """Headers of the defective ones among this author's commits in the layer."""
     mine = own_commits(root, layer, me)
-    unsigned = [header for header, body in mine if TRAILER not in body] if dco else []
+    unsigned = [header for header, body in mine if not SIGNOFF_RE.search(body)] if dco else []
     session = [header for header, body in mine if SESSION_RE.search(body)]
     return Defects(unsigned, session)
 
