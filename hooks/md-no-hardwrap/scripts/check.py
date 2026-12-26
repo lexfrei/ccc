@@ -26,12 +26,14 @@ strictly, as 3.9 does in a UTF-8 locale. Python 3.15, and 3.9 in the C locale,
 escape such bytes, and the text is then judged like any other.
 
 We only care about Write/Edit/MultiEdit targeting markdown files. For Edit /
-MultiEdit the body we check is the `new_string` (per-hunk) -- a single hunk on
-its own. A hunk that ends mid-sentence is fine if the surrounding file makes
-the paragraph whole; we detect a violation only when the hunk itself contains
-a >1-line paragraph (so the EDIT introduces the wrap). That keeps the
-false-positive rate low on small in-place edits while still catching the
-dominant failure mode -- a Claude reflex hardwrapping a fresh paragraph at
+MultiEdit the body we check is the `new_string` (per-hunk), read in its place in
+the target file, so a hunk inside a code fence, a comment or front matter is not
+taken for prose. If the file cannot be read, or `old_string` is not found exactly
+once, the hunk is read on its own. A hunk that ends mid-sentence is fine if the
+surrounding file makes the paragraph whole; we detect a violation only when the
+hunk itself contains a >1-line paragraph (so the EDIT introduces the wrap). That
+keeps the false-positive rate low on small in-place edits while still catching
+the dominant failure mode -- a Claude reflex hardwrapping a fresh paragraph at
 ~72-80 chars.
 
 Lines that are NOT prose-paragraph and therefore don't count toward the
@@ -40,8 +42,8 @@ Lines that are NOT prose-paragraph and therefore don't count toward the
     * blank lines (separators)
     * fenced code blocks (```...``` or ~~~...~~~, closed by a run at least as long)
     * indented code blocks (>=4 spaces deeper than the list item, admonition or
-      content tab they are in, and not directly under a line of prose). In an
-      Edit, only under an item that the hunk itself contains
+      content tab they are in, and not directly under a line of prose). In a hunk
+      read on its own, only under an item that the hunk itself contains
     * headings (^#+ , indented by up to three columns)
     * list items (^[-*+], ^\\d+\\. or ^\\d+\\)) end the paragraph above. The text of
       an item starts a new one, so an item wrapped onto the next line is a violation,
@@ -69,6 +71,7 @@ violation -- that's almost always a wrapped-prose bug.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from bisect import bisect
@@ -76,14 +79,23 @@ from itertools import groupby
 from typing import Final, NamedTuple
 
 
-class Body(NamedTuple):
-    text: str
-    is_fragment: bool  # cut out of a file, so what surrounds it is unknown
+class Replacement(NamedTuple):
+    old: str
+    new: str
+    replace_all: bool
 
 
 class ToolCall(NamedTuple):
     file_path: str
-    bodies: list[Body]
+    content: str | None
+    edits: list[Replacement]
+
+
+class Body(NamedTuple):
+    text: str
+    supplied: range  # 1-based numbers of the lines the tool call writes
+    lines_above: int  # how many lines of the text precede the supplied ones
+    is_fragment: bool  # cut out of a file, and what surrounds it is unknown
 
 
 class Quote(NamedTuple):
@@ -357,11 +369,14 @@ def read_quote(line: str, is_open: bool, above: Quote | None) -> tuple[bool, Quo
     return False, Quote(level, block, inside)
 
 
-def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
-    """Scan content; return list of multi-line prose paragraphs (1-based line numbers)."""
+def find_violations(body: Body) -> list[Violation]:
+    """Scan the text; return the multi-line prose paragraphs the call supplies.
+
+    Line numbers are 1-based and relative to the supplied text.
+    """
     violations: list[Violation] = []
 
-    lines = content.split("\n")
+    lines = body.text.split("\n")
     body_start = front_matter_length(lines)
 
     fence_marker = ""  # the opening run, e.g. "```"
@@ -406,12 +421,12 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
         # not a hardwrap. A mixed paragraph (some badges, some prose) is
         # still a violation; that's almost always wrapped prose.
         for counts, group in groupby(paragraph, key=lambda line: line.counts):
-            written = list(group)
+            written = [line for line in group if line.number in body.supplied]
             if counts and len(written) > 1 and not all(line.is_badge for line in written):
                 violations.append(
                     Violation(
-                        start_line=written[0].number,
-                        end_line=written[-1].number,
+                        start_line=written[0].number - body.lines_above,
+                        end_line=written[-1].number - body.lines_above,
                         text=" | ".join(line.text for line in written),
                     )
                 )
@@ -443,7 +458,7 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
     def is_indented_code(line: str) -> bool:
         # In a fragment the indentation may come from a list item that starts
         # above it, so it means code only under an item that is in sight.
-        if has_open_text() or (is_fragment and not inside):
+        if has_open_text() or (body.is_fragment and not inside):
             return False
         return depth_of(line) >= 4
 
@@ -511,6 +526,10 @@ def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
             # After such a row without a header GitHub looks for no table in the
             # paragraph.
             is_tableless = True
+        # Only now, since a delimiter row right below the supplied lines makes the
+        # last of them a table header.
+        if number >= body.supplied.stop:
+            break
         if is_indented_code(line):
             close_paragraph()
             containers = inside
@@ -773,18 +792,59 @@ def parse_event(event: object) -> ToolCall | None:
     # Write supplies "content"; Edit supplies "new_string"; MultiEdit supplies
     # "edits" with per-hunk "new_string". All three are matched by the
     # PreToolUse matcher in hooks.json, so all three branches are live code.
-    bodies: list[Body] = []
     content: object = tool_input.get("content")
-    if isinstance(content, str):
-        bodies.append(Body(content, is_fragment=False))
+    hunks: list[object] = [tool_input]
+    listed: object = tool_input.get("edits")
+    if isinstance(listed, list):
+        hunks.extend(listed)
 
-    fragments: list[object] = [tool_input.get("new_string")]
-    edits: object = tool_input.get("edits")
-    if isinstance(edits, list):
-        fragments.extend(edit.get("new_string") for edit in edits if isinstance(edit, dict))
-    bodies.extend(Body(text, is_fragment=True) for text in fragments if isinstance(text, str))
+    edits: list[Replacement] = []
+    for hunk in hunks:
+        if not isinstance(hunk, dict):
+            continue
+        old: object = hunk.get("old_string")
+        new: object = hunk.get("new_string")
+        if isinstance(new, str):
+            replace_all = hunk.get("replace_all") is True
+            edits.append(Replacement(old if isinstance(old, str) else "", new, replace_all))
 
-    return ToolCall(file_path, bodies)
+    return ToolCall(file_path, content if isinstance(content, str) else None, edits)
+
+
+def read_target(file_path: str) -> str | None:
+    try:
+        # A pipe would block the read.
+        if not os.path.isfile(file_path):
+            return None
+        with open(file_path, encoding="utf-8-sig") as target:
+            return target.read()
+    except (OSError, ValueError):
+        return None
+
+
+def whole(text: str, is_fragment: bool) -> Body:
+    return Body(text, range(1, text.count("\n") + 2), 0, is_fragment)
+
+
+def place_edits(edits: list[Replacement], text: str | None) -> list[Body]:
+    """Put each new string into the text of the file, or judge it alone if its place is unknown.
+
+    Every edit applies to the result of the ones before it, as in MultiEdit.
+    """
+    bodies: list[Body] = []
+    for old, new, replace_all in edits:
+        if text is None or not old or text.count(old) != 1:
+            bodies.append(whole(new, is_fragment=True))
+            text = text.replace(old, new) if text and old and replace_all else None
+            continue
+        above, _, below = text.partition(old)
+        text = above + new + below
+        first = above.count("\n") + 1
+        last = first + new.count("\n")
+        # A line break at either end leaves the line beyond it as it was.
+        supplied = range(first + new.startswith("\n"), last + 1 - new.endswith("\n"))
+        bodies.append(Body(text, supplied, first - 1, is_fragment=False))
+    return bodies
 
 
 def main() -> int:
@@ -810,8 +870,10 @@ def main() -> int:
 
     all_violations: list[Violation] = []
 
-    for body in call.bodies:
-        all_violations.extend(find_violations(body.text, body.is_fragment))
+    bodies = [] if call.content is None else [whole(call.content, is_fragment=False)]
+    bodies += place_edits(call.edits, read_target(call.file_path) if call.edits else None)
+    for body in bodies:
+        all_violations.extend(find_violations(body))
 
     if not all_violations:
         return 0

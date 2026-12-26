@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Final, NamedTuple
 
@@ -84,6 +85,23 @@ def call(tool_name: object, tool_input: object) -> Result:
 
 def write(content: object, file_path: object = "/r/a.md") -> Result:
     return call("Write", {"file_path": file_path, "content": content})
+
+
+def edit_file(text: str | bytes, tool_name: str, *hunks: dict[str, object]) -> Result:
+    """Run the hook for an edit of a file with this text; its name in the output is /r/a.md."""
+    with tempfile.TemporaryDirectory() as folder:
+        target = Path(folder) / "a.md"
+        target.write_bytes(text if isinstance(text, bytes) else text.encode())
+        path = str(target)
+        if tool_name == "Edit":
+            result = call("Edit", {"file_path": path, **hunks[0]})
+        else:
+            result = call("MultiEdit", {"file_path": path, "edits": list(hunks)})
+    return result._replace(stderr=result.stderr.replace(path, "/r/a.md"))
+
+
+def edit(text: str | bytes, old: str, new: str) -> Result:
+    return edit_file(text, "Edit", {"old_string": old, "new_string": new})
 
 
 def blocked(*lines: str, file_path: str = "/r/a.md") -> Result:
@@ -646,9 +664,98 @@ def test_deep_fence_in_a_hunk_on_its_own_is_closed() -> None:
     assert call("Edit", hunk) == blocked("lines 6-7: c | d")
 
 
-def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:
-    result = call("Edit", {"file_path": "/r/a.md", "new_string": "cd /srv\nmake"})
-    assert result == blocked("lines 1-2: cd /srv | make")
+def test_hunk_is_judged_in_its_place_in_the_file() -> None:
+    passing: dict[str, tuple[str | bytes, str, str]] = {
+        "fence": ("```\nx\n```", "x", "a\nb"),
+        "long fence": ("````\n```\nx\n````", "x", "a\nb"),
+        "fence in an item": ("- i\n  ```\n  x\n  ```", "  x", "  a\n  b"),
+        "comment": ("<!--\nx\n-->", "x", "a\nb"),
+        "front matter": ("---\nx: 1\n---", "x: 1", "a: 1\nb: 2"),
+        "indented code": ("t\n\n    x\n", "    x", "    a\n    b"),
+        "table": ("a | b\n--- | ---\nx | y", "x | y", "1 | 2\n3 | 4"),
+        "table header": ("a | b\n--- | ---\n1 | 2", "a | b", "t\nc | d"),
+        "rest of a heading line": ("# T x\n", "x", "y\nz"),
+        "windows line ends": (b"```\r\nx\r\n```\r\n", "x", "a\nb"),
+        "front matter after a byte order mark": ("\ufeff---\nx: 1\n---", "x: 1", "a: 1\nb: 2"),
+    }
+    for name, (text, old, new) in passing.items():
+        result = edit(text, old, new)
+        assert result == PASSES, (name, result)
+
+
+def test_hunk_with_a_wrap_is_blocked_in_its_place() -> None:
+    wrapped = {
+        "prose": ("a\n\nx\n", "x", "one\ntwo", "1-2: one | two"),
+        "below a fence": ("```\na\n```\nx", "x", "one\ntwo", "1-2: one | two"),
+        "closes the fence": ("```\nx", "x", "a\n```\none\ntwo", "3-4: one | two"),
+        "below a comment": ("<!-- a -->\nx", "x", "one\ntwo", "1-2: one | two"),
+        "rule in mid-file": ("a\n\nx\n\n---\n", "x", "---\none\ntwo", "2-3: one | two"),
+        "text of an item": ("- a\n\n    x", "    x", "    b\n    c", "1-2: b | c"),
+        "end of an item": ("- a x\n", "x", "b\n  c", "1-2: - a b | c"),
+        "under existing prose": ("a\nx\nb", "x", "c\nd", "1-2: c | d"),
+    }
+    for name, (text, old, new, paragraph) in wrapped.items():
+        result = edit(text, old, new)
+        assert result == blocked(f"lines {paragraph}"), (name, result)
+
+
+def test_edit_below_an_html_block_that_ends_in_its_item_is_judged() -> None:
+    text = "- <pre>a</pre>\n{{ end }}\n\nb\n"
+    assert edit(text, "b", WRAPPED) == blocked("lines 1-2: one | two")
+    assert edit(text, "b", "one") == PASSES
+
+
+def test_wrap_already_in_the_file_is_not_blamed_on_the_edit() -> None:
+    assert edit("one\ntwo\nx\n", "x", "three") == PASSES
+    assert edit("one\ntwo\n\nx", "x", "three\n\nfour") == PASSES
+    assert edit("one\n", "one", "one\ntwo") == blocked("lines 1-2: one | two")
+    assert edit("one", "one", "one\n") == PASSES
+    assert edit("a\nx\nb", "\nx\n", "\nc\n") == PASSES
+
+
+def test_edits_of_one_call_are_placed_one_after_another() -> None:
+    result = edit_file(
+        "x\n\ny\n",
+        "MultiEdit",
+        {"old_string": "x", "new_string": "```\nz\n```"},
+        {"old_string": "z", "new_string": "a\nb"},
+        {"old_string": "y", "new_string": "one\ntwo"},
+    )
+    assert result == blocked("lines 1-2: one | two")
+    result = edit_file(
+        "p p\n\n```\nx\n```\n",
+        "MultiEdit",
+        {"old_string": "p", "new_string": "q", "replace_all": True},
+        {"old_string": "x", "new_string": "a\nb"},
+    )
+    assert result == PASSES
+
+
+def test_hunk_without_a_known_place_is_judged_on_its_own() -> None:
+    expected = blocked("lines 1-2: cd /srv | make")
+    new = "cd /srv\nmake"
+    assert call("Edit", {"file_path": "/r/a.md", "old_string": "x", "new_string": new}) == expected
+    assert edit("```\nx\nx\n```", "x", new) == expected
+    assert edit("```\nx\n```", "y", new) == expected
+    assert edit("```\nx\n```", "", new) == expected
+    assert edit(b"```\nx\n\xff\n```", "x", new) == expected
+    assert edit_file("```\nx\n```", "Edit", {"new_string": new}) == expected
+    result = edit_file(
+        "```\nx\n```",
+        "MultiEdit",
+        {"old_string": "y", "new_string": "z"},
+        {"old_string": "x", "new_string": new},
+    )
+    assert result == expected
+
+
+def test_unusual_target_paths_do_not_break_the_hook() -> None:
+    with tempfile.TemporaryDirectory(suffix=".md") as folder:
+        pipe = f"{folder}/pipe.md"
+        os.mkfifo(pipe)
+        for path in (folder, pipe, "/r/\0.md", "/r/\ud800.md"):
+            edit_input = {"file_path": path, "old_string": "x", "new_string": WRAPPED}
+            assert call("Edit", edit_input).code == 2, path
 
 
 def test_text_of_every_tool_is_checked() -> None:
