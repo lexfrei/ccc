@@ -829,6 +829,19 @@ def test_malformed_hunk_does_not_hide_the_others() -> None:
     assert result == blocked("lines 1-2: one | two")
 
 
+def test_block_does_not_depend_on_a_writable_stderr() -> None:
+    for text in (WRAPPED, f"{WRAPPED} \ud800"):
+        event = {"tool_name": "Write", "tool_input": {"file_path": "/r/a.md", "content": text}}
+        for redirect in ("2>&-", "2</dev/null"):
+            done = subprocess.run(
+                ["/bin/sh", "-c", f'exec "$0" "$1" {redirect}', sys.executable, str(HOOK)],
+                input=json.dumps(event).encode(),
+                capture_output=True,
+                check=False,
+            )
+            assert (done.returncode, done.stdout) == (2, b""), (text, redirect, done)
+
+
 def test_undecodable_input_is_reported_when_decoding_is_strict() -> None:
     assert_unreadable(run(b"\xff\xfe"), "UnicodeDecodeError")
 

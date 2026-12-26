@@ -19,7 +19,8 @@ Exit codes per the Claude Code hook contract:
 
     0  -> allow tool call to proceed
     1  -> hook input could not be read; stderr names the problem, nothing is blocked
-    2  -> block tool call; stderr is shown to the model
+    2  -> block tool call; stderr is shown to the model. The code is the same if
+          stderr is closed or cannot be written to
 
 Bytes that are not valid UTF-8 end in exit 1 only where Python decodes stdin
 strictly, as 3.9 does in a UTF-8 locale. Python 3.15, and 3.9 in the C locale,
@@ -847,6 +848,18 @@ def place_edits(edits: list[Replacement], text: str | None) -> list[Body]:
     return bodies
 
 
+def report(message: str) -> None:
+    """Write to stderr if possible; a failure must not change the exit code."""
+    if sys.stderr is None:
+        return
+    try:
+        print(message, file=sys.stderr, flush=True)
+    except OSError:
+        # The interpreter flushes stderr again on the way out and would turn a
+        # second failure into exit 120.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())
+
+
 def main() -> int:
     if sys.stdin is None:
         sys.exit("md-no-hardwrap: hook input not checked: stdin is closed")
@@ -896,7 +909,7 @@ def main() -> int:
     if len(all_violations) > 5:
         lines_out.append(f"  - … and {len(all_violations) - 5} more")
 
-    print("\n".join(lines_out), file=sys.stderr)
+    report("\n".join(lines_out))
     return 2
 
 
