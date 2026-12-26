@@ -49,6 +49,16 @@ class Request:
     agent_id: str = ""
 
 
+def read_input() -> bytes:
+    # Python sets sys.stdin to None when the descriptor is closed.
+    if sys.stdin is None:
+        return b""
+    try:
+        return sys.stdin.buffer.read()
+    except OSError:
+        return b""
+
+
 def parse(raw: bytes) -> Request:
     """Fields that are absent or malformed come back empty."""
     try:
@@ -73,7 +83,7 @@ def should_deny(marker: str, request: Request) -> bool:
 
 def main() -> None:
     marker = os.environ.get("CCC_UNATTENDED", "")
-    if should_deny(marker, parse(sys.stdin.buffer.read())):
+    if should_deny(marker, parse(read_input())):
         print(json.dumps(DENIAL))
 
 

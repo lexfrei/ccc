@@ -23,9 +23,9 @@ Invoke with `/iterm:wake-up-neo`, or say that the laptop died and the sessions s
 
 The workflow:
 
-1. `scripts/find_sessions.py` lists candidate sessions that were last written before the current boot, have prompts typed by the user, and are not owned by a running process. A normal exit appends `last-prompt` and `cost-state` entries, but shutdown can append them too. The script therefore treats those markers as a clean exit only when they predate boot by more than five minutes; a marker inside that window is reported with `ambiguous_clean_exit: true`. The window measures time to boot, so a delayed power-on or long OS update can still hide shutdown-closed sessions. Teammate sessions are skipped. A session id with transcripts in several project folders is listed once, judged by its newest copy. `claude --resume` started from the root can still open an older copy: it prefers the copy in the root's project folder even when a worktree copy is newer, and with copies in two worktree folders it was seen loading the older one.
+1. `scripts/find_sessions.py` lists candidate sessions that were last written before the current boot, have prompts typed by the user, and are not owned by a running process. A normal exit appends `last-prompt` and `cost-state` entries, but shutdown can append them too. The script therefore treats those markers as a clean exit only when they predate boot by more than five minutes; a marker inside that window is reported with `ambiguous_clean_exit: true`. The window measures time to boot, so a delayed power-on or long OS update can still hide shutdown-closed sessions. Teammate sessions have no such prompts, so they are skipped. A session id with transcripts in several project folders is listed once, judged by its newest copy. `claude --resume` started from the root can still open an older copy: it prefers the copy in the root's project folder even when a worktree copy is newer, and with copies in two worktree folders it was seen loading the older one.
 2. Claude groups the sessions into tracks by what the work is: a coordinator and its workers go into one window even across repositories.
-3. `scripts/open_windows.py` opens one fullscreen window per track through the iTerm2 Python API and runs `cd <repository root> && claude --resume <id>` in each tab, or `cd <launch directory>` for a session started outside any repository.
+3. `scripts/open_windows.py` opens one fullscreen window per track through the iTerm2 Python API and runs `cd <repository root> && claude --resume <id>` in each tab, or `cd <launch directory>` when the script finds no repository root for it.
 4. Claude checks that each session registered itself, and lists what it left out and why.
 
 A session with a [recorded unattended marker](#restoring-the-marker) is listed with that value in its `unattended` field, and its `command` passes the marker back through `--settings`. For any other session the field is `null` and the command is plain `claude --resume`.
@@ -38,6 +38,7 @@ The scripts run on their own from the plugin directory:
 python3 skills/wake-up-neo/scripts/find_sessions.py --days 7
 echo '[["cd ~/src/app && claude --resume <id>"]]' | uv run --script skills/wake-up-neo/scripts/open_windows.py
 python3 skills/wake-up-neo/scripts/test_find_sessions.py
+python3 skills/wake-up-neo/scripts/test_open_windows.py
 ```
 
 ### iterm-session
@@ -79,7 +80,7 @@ The plugin installs a `PermissionRequest` hook, `scripts/unattended_deny.py`. It
 
 | Value | Refuses |
 | --- | --- |
-| `1` | Every permission prompt in the session |
+| `1` | Permission prompts in the session, whoever raised them |
 | `agents` | Only prompts raised by subagents and in-process teammates; the lead's own prompts stay on screen |
 
 A refused call returns a message to the model: nobody is watching, do not retry the same call, name removal targets literally, and report to the manager if the action needs a human decision. The dialog may flash on screen before it closes.
@@ -97,7 +98,7 @@ These prompts stay on screen, and `session-watch` is what catches them in a sess
 - `AskUserQuestion` and `ExitPlanMode` raise the same event but ask a person for an answer, so the hook leaves them alone under either value. If another plugin takes over plan approval and shows the plan elsewhere, no permission request is raised at all, and the session waits inside that tool.
 - According to the Claude Code documentation, the hook is not consulted for sandbox network prompts, and MCP input requests and the folder-trust dialog can still wait. This was not tested.
 
-Hook input that is empty or malformed never turns into an approval: under `1` the prompt is still refused, and under `agents` it stays on screen.
+Hook input that is unreadable, empty or malformed never turns into an approval: under `1` the prompt is still refused, and under `agents` it stays on screen.
 
 The behavior was measured on Claude Code 2.1.355 with `rm -rf "$(ls -d DIR)"`, a removal whose target comes from a command substitution. Other command shapes were not tested.
 
@@ -111,9 +112,9 @@ Claude Code keeps no record of how a session was launched, so a `SessionStart` h
 
 - The file describes the last start the hook saw. A start without this plugin, or with a version older than 2.2.0, leaves the record as it was. With the hook in place, resuming a session without the marker removes its file, so a session you took over by hand stays attended after the next crash.
 - The hook runs on every `SessionStart` source. On Claude Code 2.1.355 `--resume` kept the session id, while `/clear` and `--fork-session` started a new one, which got its own file.
-- An error never fails a start. If the file cannot be written or removed, the session runs as usual and the record may be missing or out of date.
+- An error in the hook does not stop the session from starting. If the file cannot be written or removed, the session runs as usual and the record may be missing or out of date.
 - Only the marker is restored, not the other launch flags. For a session marked `agents`, add `--teammate-mode in-process` to the resume command by hand if it is not your default.
-- Files of sessions that are gone stay in place. Each holds at most 6 bytes, and nothing reads one unless `wake-up-neo` finds that session again.
+- After updating the record, the hook removes files that are of no use any more: last written more than 30 days ago, with no transcript of that session under `projects/`, which is where `wake-up-neo` looks for sessions. It skips the starting session's own file and anything but a regular file whose name consists of letters, digits and hyphens, so do not keep files of your own there. If the transcripts cannot be listed, or `iterm-unattended` is itself a symlink, it removes nothing. `PRUNE_AFTER_SECONDS` in the script sets the limit.
 
 ```bash
 python3 scripts/test_unattended_mark.py
@@ -121,12 +122,11 @@ python3 scripts/test_unattended_mark.py
 
 ## Type checks and linting
 
-The hooks and the Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
+These commands cover the plugin's Python files and are run from the plugin directory:
 
 ```bash
 uvx mypy --strict scripts/*.py
-uvx --with iterm2 mypy --strict skills/session-watch/scripts/*.py
-uvx --with iterm2 mypy --strict skills/iterm-session/scripts/*.py skills/iterm-session/tests/*.py
-uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts skills/session-watch skills/iterm-session
-uvx ruff format --isolated --line-length 100 --check scripts skills/session-watch skills/iterm-session
+uvx --with iterm2 mypy --strict skills/wake-up-neo/scripts/*.py skills/session-watch/scripts/*.py skills/iterm-session/scripts/*.py skills/iterm-session/tests/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts skills
+uvx ruff format --isolated --line-length 100 --check scripts skills
 ```

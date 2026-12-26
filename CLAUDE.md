@@ -40,8 +40,8 @@ Python in this repository is written strict. This applies to new files and to co
 - Full type annotations on every function, method and module-level name. No bare `Any`; where an untyped dependency forces one, confine it to a single thin adapter.
 - Typed structures (dataclasses or `TypedDict`) rather than loose dicts, with external input — JSON from a CLI, hook input on stdin — parsed and validated in one place.
 - `mypy --strict`, `ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN` and `ruff format --isolated --line-length 100 --check` pass on those files. A tool that is not installed is run through `uvx`, not skipped. No per-plugin config file is added for this: the options go on the command line, and the plugin README records the exact commands.
-- Tests cover every branch, including the error paths, and do not sleep, call a real external CLI or need a running application. They keep the `__main__` entry described under Validation.
-- A hook script never turns broken or unexpected input into an allow and never crashes the session; what it does instead is decided and tested.
+- Tests cover every branch, including the error paths, and do not sleep, reach the network, call a CLI that talks to a service or reads the user's real state (`gh`, `claude`), or need a running application. A local, offline tool run against a fixture the test creates, such as `git` on a temporary repository, is fine where that tool's real answer is what the test checks. They keep the `__main__` entry described under Validation.
+- A hook script never emits an allow for input it could not parse and never dies with an unhandled exception. Staying silent, which leaves the decision to the normal flow, is acceptable. What it does on such input is decided and tested.
 
 ## Content Guidelines
 
