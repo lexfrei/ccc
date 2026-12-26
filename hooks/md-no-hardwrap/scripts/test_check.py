@@ -33,8 +33,8 @@ SINGLE_LINE_MARKDOWN: Final[dict[str, str]] = {
     "one line": "one long line",
     "paragraphs": "one\n\ntwo\n   \nthree\n",
     "headings": "# Title\ntext\n###### Six\ntext",
-    "unordered list": "intro\n- a\n* b\n  + c\nafter",
-    "ordered list": "intro\n1. a\n  12. b\nafter",
+    "unordered list": "intro\n- a\n* b\n  + c\n\nafter",
+    "ordered list": "intro\n1. a\n  12. b\n\nafter",
     "blockquote": "> a\n> b\n  > c",
     "table": "| a | b |\n| --- | --- |\n  | 1 | 2 |",
     "setext headings": "Title\n===\ntext\n\nTitle\n-\ntext",
@@ -57,7 +57,7 @@ WRAPPED_MARKDOWN: Final[dict[str, tuple[str, list[str]]]] = {
     "whole text": ("one\ntwo\n  three  ", ["1-3: one | two | three"]),
     "between blanks": ("a\n\none\ntwo\n\nb", ["3-4: one | two"]),
     "after a heading": ("# T\none\ntwo\n# T", ["2-3: one | two"]),
-    "after a list item": ("- a\none\ntwo\n- b", ["2-3: one | two"]),
+    "after a list item": ("- a\n\none\ntwo\n- b", ["3-4: one | two"]),
     "before a fence": ("one\ntwo\n```\na\n```", ["1-2: one | two"]),
     "after a fence": ("```\na\n```\none\ntwo", ["4-5: one | two"]),
     "before a comment": ("one\ntwo\n<!-- a -->", ["1-2: one | two"]),
@@ -227,15 +227,243 @@ def test_table_without_leading_pipes_passes() -> None:
                 "a\n    b | c\n--- | ---",
                 ["1-3: a | b | c | --- | ---"],
             ),
+            "header with a pipe after the marker": ("- | a | b |\n  --- | ---\n  1 | 2", []),
             "header after a number that starts no item": (
                 "a\n2. | b | c |\n--- | ---\n1)",
                 ["3-4: --- | --- | 1)"],
             ),
+            "one column": ("- a\n  --- |\n  b", []),
             "header without cells": ("- |\n  --- |\n  a", ["2-3: --- | | a"]),
             "item instead of a delimiter": ("a | b\n- | -\n\n  c\n  d", ["4-5: c | d"]),
             "header of dashes": ("--- | ---\n--- | ---\n1 | 2", []),
             "no delimiter row": ("a | b\n1 | 2", ["1-2: a | b | 1 | 2"]),
             "header without pipes": ("a\n--- | ---", ["1-2: a | --- | ---"]),
+        }
+    )
+
+
+def test_list_item_wrapped_onto_the_next_line_is_blocked() -> None:
+    assert_judged(
+        {
+            "bullet": ("- a\n  b\n- c", ["1-2: - a | b"]),
+            "number": ("1. a\n   b", ["1-2: 1. a | b"]),
+            "parenthesis": ("1) a\n   b\n2) c", ["1-2: 1) a | b"]),
+            "next line not indented": ("- a\nb", ["1-2: - a | b"]),
+            "next line indented deeper": ("- a\n        b", ["1-2: - a | b"]),
+            "two continuation lines": ("- a\n  b\n  c", ["1-3: - a | b | c"]),
+            "nested": ("- a\n  - b\n    c", ["2-3: - b | c"]),
+            "nested on one line": ("- 1. a\n     b", ["1-2: - 1. a | b"]),
+            "task": ("- [ ] a\n      b", ["1-2: - [ ] a | b"]),
+            "tab after the marker": ("-\ta\n\tb", ["1-2: -\ta | b"]),
+            "second paragraph": ("- a\n\n  b\n  c", ["3-4: b | c"]),
+            "after a hard break": ("- a  \n  b\n  c", ["2-3: b | c"]),
+            "number inside prose": ("- a\n  2) b", ["1-2: - a | 2) b"]),
+            "text below a template tag": ("- a\n{{ b }}\nc", ["2-3: {{ b }} | c"]),
+            "second paragraph below an attribute list": (
+                "- a\n{: .b}\n\n    c\n    d",
+                ["4-5: c | d"],
+            ),
+            "item below a template tag": ("- a\n{{ end }}\n-\n    b\n    c", ["4-5: b | c"]),
+            "template tag inside a line": ("- a\n{{ b }} c", ["1-2: - a | {{ b }} c"]),
+            "inline tag": ("- a\n<b>b</b> c", ["1-2: - a | <b>b</b> c"]),
+            "heading four columns deep": ("- a\n      # b", ["1-2: - a | # b"]),
+            "nested parenthesis four columns deep": ("1) a\n       1) b", ["1-2: 1) a | 1) b"]),
+            "after a hard break, deep": ("- a  \n        b\n        c", ["2-3: b | c"]),
+            "definition after a hard break": ("- a  \n  [b]: /x\n  c", ["2-3: [b]: /x | c"]),
+            "escaped backslash": ("- a\\\\\n  b", ["1-2: - a\\\\ | b"]),
+            "rows outside the item": (
+                "- a | b\n  --- | ---\n1 | 2\n3 | 4",
+                ["3-4: 1 | 2 | 3 | 4"],
+            ),
+            "delimiter outside the item": (
+                "- a\n  | b | c |\n--- | ---\n1 | 2",
+                ["3-4: --- | --- | 1 | 2"],
+            ),
+            "marker alone inside prose": ("a\n1.", ["1-2: a | 1."]),
+            "text under a marker": ("-\n    a\n    b", ["2-3: a | b"]),
+            "text under a marker and a space": ("- \n    a\n    b", ["2-3: a | b"]),
+            "marker, blank line, text": ("-\n\n  a\n  b", ["3-4: a | b"]),
+            "table row outside the item": (
+                "- a\nb | c\n--- | ---",
+                ["1-3: - a | b | c | --- | ---"],
+            ),
+        }
+    )
+
+
+def test_list_item_without_a_wrap_passes() -> None:
+    assert_judged(
+        {
+            "several paragraphs": ("- a\n\n  b\n\n  c\n- d", []),
+            "empty item": ("- \n- \n  a", []),
+            "empty numbered item": ("1. a\n2.\n3. b", []),
+            "empty bullet": ("* a\n*\n* b\n\n- a\n-\n- b", []),
+            "underline, not an empty item": ("a\n-\nb", []),
+            "hard break by spaces": ("- a  \n  b", []),
+            "hard break by a backslash": ("- a\\\n  b", []),
+            "hard break by a tag": ("- a<br>\n  b\n- c<BR /> \n  d", []),
+            "heading": ("- # a\n  b", []),
+            "template tag": ("{{ range .Items }}\n- {{ .Name }}\n{{ end }}", []),
+            "shortcode": ("- a\n- b\n{{% /note %}}", []),
+            "closing shortcode": ("- a\n{{< /note >}}</details> | |", []),
+            "liquid tag": ("- a\n{% endif %}", []),
+            "attribute list": ("- a\n{: .b}", []),
+            "container": (":::note\n- a\n- b\n:::", []),
+            "footnote": ("- a [^1]\n[^1]: b", []),
+            "details": ("- a\n  <details><summary>b</summary>\n\n  c\n\n  </details>", []),
+            "paragraph tag": ('- a\n<P align="center">b</P>', []),
+            "empty heading": ("- a\n#", []),
+            "heading of two lines": ("- a\n  b\n  ===", []),
+            "table header outside the item": ("- a\nb | c\n  | --- | --- |\n  | 1 | 2 |", []),
+            "items in an HTML block": ("<div>\n- a\nb\n- c\nd\n</div>", []),
+            "heading three columns deep": ("- a\n     # b\n  c", []),
+            "nested parenthesis": ("1) a\n   1) b\n   2) c\n2) d", []),
+            "hard break by a tag with an attribute": ('- a<br clear="all">\n  b', []),
+            "heading under the text": ("- a\n  # b\n  c", []),
+            "quote": ("- > a\n  > b", []),
+            "rule": ("- ***\n  a", []),
+            "badges": ("- ![a](b)\n  ![c](d)", []),
+            "table": ("- a | b\n  --- | ---\n  1 | 2\n  3 | 4", []),
+            "table in an item with a pipe": ("- | a |\n  | - |\n  | b |", []),
+            "definitions": ("- [a]: /x\n  [b]: /y", []),
+            "fence on the marker line": ("- ```\n  a\n  b\n  ```\n- c", []),
+            "fence below the text": ("- a\n  ```\n  b\n  c\n  ```\n- d", []),
+            "fence below the list": ("- a\n\n```\nb\nc\n```", []),
+            "comment below the list": ("- a\n\n<!--\nb\nc\n-->", []),
+            "comment on the marker line": ("- <!-- a\n  b\n  c -->\n- d", []),
+        }
+    )
+
+
+def test_line_of_nothing_but_markers_is_judged_in_time() -> None:
+    event = {
+        "tool_name": "Write",
+        "tool_input": {"file_path": "/r/a.md", "content": "- " * 20_000 + "x\n\n" + WRAPPED},
+    }
+    done = subprocess.run(
+        [sys.executable, str(HOOK)],
+        input=json.dumps(event).encode(),
+        capture_output=True,
+        timeout=5,
+        check=False,
+    )
+    assert done.returncode == 2, done
+
+
+def test_heading_counts_up_to_three_columns_deep() -> None:
+    assert_judged(
+        {
+            "three columns": ("a\n   # b\nc", []),
+            "four columns": ("a\n    # b", ["1-2: a | # b"]),
+        }
+    )
+
+
+def test_text_that_goes_on_below_a_quote_is_judged() -> None:
+    assert_judged(
+        {
+            "definition": ("> a\n[b]: /x\nc", ["2-3: [b]: /x | c"]),
+            "table": ("> a\nb | c\n--- | ---", ["2-3: b | c | --- | ---"]),
+            "number below a quote": ("> a\n2) b\n3) c", []),
+            "item without text below a quote": ("> a\n-\n    b\n    c", ["3-4: b | c"]),
+            "number below a definition": ("[a]: /x\n2) b\nc", ["2-3: 2) b | c"]),
+            "consecutive definitions": ("[a]: /x\n[b]: /y\n[c]: /z", []),
+            "definition after a blank": ("> a\n\n[b]: /x\nc", []),
+            "definition below a stray pipe": ("| a\n[b]: /x\nc", ["2-3: [b]: /x | c"]),
+        }
+    )
+
+
+def test_line_that_only_looks_like_a_block_does_not_end_the_text() -> None:
+    assert_judged(
+        {
+            "item not numbered 1": ("a\n2. b\n3) c\nd", ["3-4: 3) c | d"]),
+            "bullet four columns deep": ("a\n    - b\nc\n*", ["3-4: c | *"]),
+            "quote four columns deep": ("a\n    > b\n2) c\nd", ["3-4: 2) c | d"]),
+            "comment four columns deep": ("a\n    <!-- b\nc\nd", ["3-4: c | d"]),
+            "tag in the text": ("a\n<br>\n2) b\nc", ["3-4: 2) b | c"]),
+            "underline without a heading": ("--\n2) a\n3) b", ["2-3: 2) a | 3) b"]),
+            "dash below a definition": ("[a]: /x\n-\n    b\n    c", ["3-4: b | c"]),
+            "marker and fence in an HTML block": (
+                "<div>\n- ```\n</div>\n\na\nb\n\n```sh\nc\n```",
+                ["5-6: a | b"],
+            ),
+            "script with a blank line": (
+                "<script>\n\n- a\n  b\n</script>\n- c\n  d",
+                ["6-7: - c | d"],
+            ),
+            "exempt line after an HTML block that ends in the item": (
+                "- <pre>a</pre>\n{{ end }}\n\nb\nc",
+                ["4-5: b | c"],
+            ),
+            "loop over an HTML block": (
+                "{{- range .a }}\n- <pre>{{ .b }}</pre>\n{{- end }}",
+                [],
+            ),
+            "style on one line": ("<style>a</style>\n- b\n  c", ["2-3: - b | c"]),
+            "number of ten digits": ("1234567890. a\n2) b\nc", ["2-3: 2) b | c"]),
+            "marker and comment in an HTML block": (
+                "<div>\n- <!-- a\n</div>\n\nb\nc",
+                ["5-6: b | c"],
+            ),
+            "tag in a table": ("| a | b |\n| - | - |\n<br>\n1) c\nd", ["4-5: 1) c | d"]),
+            "below an item with an HTML block": ("- <div>\n1) b\nc", ["2-3: 1) b | c"]),
+            "definition below an item with an HTML block": (
+                "- a\n\n  <p>b</p>\n[c]: /x\nd",
+                ["3-4: <p>b</p> | [c]: /x"],
+            ),
+            "underline below an HTML block": (
+                "- a\nb\n<p>c</p>\n---",
+                ["1-3: - a | b | <p>c</p>"],
+            ),
+        }
+    )
+
+
+def test_quote_without_open_text_does_not_go_on_below() -> None:
+    assert_judged(
+        {
+            "text": ("> a\nb\n2) c", []),
+            "text four columns deep": ("> a\n>      b\nc\n2) d", []),
+            "text after HTML": ("> <div>\n>\n> a\nb\n2) c", []),
+            "code": (">     a\nb\n2) c", ["2-3: b | 2) c"]),
+            "code in an item": ("> -     a\nb\n2) c", ["2-3: b | 2) c"]),
+            "item without text": ("> -\nb\n2) c", ["2-3: b | 2) c"]),
+            "fence": ("> ```\n> a\nb\n2) c", ["3-4: b | 2) c"]),
+            "closed fence": ("> ```\n> a\n> ```\nb\n2) c", ["4-5: b | 2) c"]),
+            "comment": ("> <!-- a\n> b -->\nc\n2) d", ["3-4: c | 2) d"]),
+            "one-line comment": ("> <!-- a -->\nb\n2) c", ["2-3: b | 2) c"]),
+            "HTML": ("> <div>\n> a\nb\n2) c", ["3-4: b | 2) c"]),
+            "HTML in an inner quote": ("> > <div>\n> a\nb\n2) c", []),
+            "item without text after an item": ("> 1. a\n> 2.\nb\n2) c", ["3-4: b | 2) c"]),
+            "underline": ("> a\n> --\nb\n2) c", ["3-4: b | 2) c"]),
+            "mark in the code": ("> ```\n>> a\n> b\nc\n2) d", ["4-5: c | 2) d"]),
+            "numbers of ten digits between marks": (
+                "> " + "1234567890. > " * 3000 + "a\n\nb\nc",
+                ["3-4: b | c"],
+            ),
+            "marker without text in the text": ("> a\n> *\nb\n2) c", []),
+        }
+    )
+
+
+def test_block_inside_a_list_item_ends_with_the_item() -> None:
+    assert_judged(
+        {
+            "fence": ("- ```\n  a\n\nb\nc", ["4-5: b | c"]),
+            "comment": ("- <!-- a\n\nb\nc", ["3-4: b | c"]),
+            "after the fence": ("- ```\n  a\n  ```\n  b\n  c", ["4-5: b | c"]),
+        }
+    )
+
+
+def test_admonition_text_is_judged() -> None:
+    assert_judged(
+        {
+            "wrapped": ("!!! note\n    a\n    b", ["2-3: a | b"]),
+            "second paragraph": ("!!! note\n    a\n\n    b\n    c", ["4-5: b | c"]),
+            "in an item": ("- !!! note\n      a\n      b", ["2-3: a | b"]),
+            "fence": ('??? tip "x"\n    ```\n    a\n    b\n    ```\n    c', []),
         }
     )
 
