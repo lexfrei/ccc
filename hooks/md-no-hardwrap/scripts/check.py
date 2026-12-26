@@ -41,7 +41,7 @@ Lines that are NOT prose-paragraph and therefore don't count toward the
     * fenced code blocks (```...``` or ~~~...~~~)
     * indented code blocks (>=4 spaces at start when not inside a list/admonition)
     * headings (^#+ )
-    * list items (^[-*+] or ^\\d+\\. -- one bullet per line is fine)
+    * list items (^[-*+], ^\\d+\\. or ^\\d+\\) -- one bullet per line is fine)
     * tables (lines starting with `|` or hr-style separators)
     * blockquotes (^> )
     * admonition openers (^!!! or ^??? -- MkDocs Material syntax)
@@ -86,6 +86,7 @@ class Violation(NamedTuple):
 _RE_HEADING: Final[re.Pattern[str]] = re.compile(r"^#{1,6}\s")
 _RE_UNORDERED_LIST: Final[re.Pattern[str]] = re.compile(r"^\s*[-*+]\s")
 _RE_ORDERED_LIST: Final[re.Pattern[str]] = re.compile(r"^\s*\d+\.\s")
+_RE_ORDERED_PAREN: Final[re.Pattern[str]] = re.compile(r"^ {0,3}([0-9]{1,9})\)[ \t\r]")
 _RE_BLOCKQUOTE: Final[re.Pattern[str]] = re.compile(r"^\s*>")
 _RE_TABLE_ROW: Final[re.Pattern[str]] = re.compile(r"^\s*\|")
 # Setext underlines: ===== or ----- (treat as non-paragraph so the preceding
@@ -242,6 +243,13 @@ def find_violations(content: str) -> list[Violation]:
             continue
 
         if classify_non_paragraph(raw):
+            close_paragraph(idx - 1)
+            continue
+
+        # `2) x` under a line of prose continues that prose: only an item
+        # numbered 1 can interrupt a paragraph.
+        paren = _RE_ORDERED_PAREN.match(raw)
+        if paren and (para_start is None or int(paren[1]) == 1):
             close_paragraph(idx - 1)
             continue
 

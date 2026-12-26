@@ -160,6 +160,19 @@ def test_comment_does_not_open_inside_a_fence() -> None:
     )
 
 
+def test_ordered_list_with_parentheses_passes() -> None:
+    assert_judged(
+        {
+            "items": ("1) a\n2) b\n10) c", []),
+            "first item under prose": ("intro\n1) a\n2) b", []),
+            "number inside prose": ("see step\n2) for more", ["1-2: see step | 2) for more"]),
+            "three columns deep": ("intro\n   1) a\n   2) b", []),
+            "four columns deep": ("a\n    1) b", ["1-2: a | 1) b"]),
+            "no space": ("1)a\n2)b", ["1-2: 1)a | 2)b"]),
+        }
+    )
+
+
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:
     result = call("Edit", {"file_path": "/r/a.md", "new_string": "cd /srv\nmake"})
     assert result == blocked("lines 1-2: cd /srv | make")
