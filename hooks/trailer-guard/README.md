@@ -25,6 +25,8 @@ When the guard cannot judge a command, it refuses it instead of letting it throu
 
 The refusal says what went wrong. To turn the guard off, run `claude plugin disable trailer-guard@claude-code-companions` in a terminal outside the session and restart the session. `PostToolUse` runs after the command and cannot stop it, so there the guard reports that the trailers were not checked.
 
+Settings of yours that change what `git log` prints, such as `log.showSignature` or an output encoding, do not change the answer.
+
 On a hit it lists the offending commits with one repair recipe: a `git rebase <base> --exec` line that, for each commit whose author email is yours, drops the `Claude-Session:` lines and moves your sign-off to the end of the trailers, adding it where it is missing, so that each of these commits carries your sign-off exactly once. Other trailers, including `Assisted-by:` and other people's sign-offs, are left untouched. Control bytes other than tabs in these messages become line breaks. Other authors' commits pass through the rebase untouched; a plain `git rebase --signoff` would have signed them off in your name. Rewritten commits lose their original GPG signatures and are re-signed only when `commit.gpgsign` is set or `--gpg-sign` is passed.
 
 ## Stacked branches
@@ -55,6 +57,8 @@ This plugin used to be `dco-guard`; the marketplace records the rename, so an ex
 ```bash
 python3 hooks/trailer-guard/scripts/test_trailer_guard.py
 ```
+
+The tests need `git` 2.34 or later and `ssh-keygen`, for a commit signed with a throwaway key.
 
 Type and style checks, run from `hooks/trailer-guard`:
 

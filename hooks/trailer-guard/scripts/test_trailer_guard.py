@@ -24,11 +24,12 @@ HOOK: Final[Path] = Path(__file__).with_name("trailer_guard.py")
 SIGNOFF: Final[str] = "Signed-off-by: Test User <test@example.com>"
 CLAUDE: Final[str] = "Assisted-By: Claude <noreply@anthropic.com>\n"
 
-# Hermetic git: no user config (no gpg signing, no hooks), fixed identity.
+# Hermetic git: no user config (no gpg signing, no hooks), no agent, fixed identity.
 GIT_ENV: Final[dict[str, str]] = {
     **os.environ,
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
+    "SSH_AUTH_SOCK": "",
     "GIT_AUTHOR_NAME": "Test User",
     "GIT_AUTHOR_EMAIL": "test@example.com",
     "GIT_COMMITTER_NAME": "Test User",
@@ -1136,6 +1137,8 @@ def test_the_recipe_does_not_depend_on_the_configuration() -> None:
     }
     for config in (
         {"trailer.separators": "=:"},
+        {"i18n.logOutputEncoding": "ISO-8859-1"},
+        {"i18n.commitEncoding": "ISO-8859-1"},
         {"commit.cleanup": "strip"},
         alias,
     ):
@@ -1210,15 +1213,52 @@ SHOWS_SIGNATURES: Final[str] = (
 )
 
 
-def test_shown_signatures_stay_out_of_the_commit_list() -> None:
+def sign_commits(repo: str, tmp: str) -> None:
+    """Sign what this repository commits with a key that lives in tmp."""
+    key = Path(tmp) / "key"
+    keygen = ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(key)]
+    subprocess.run(keygen, check=True, capture_output=True)
+    allowed = Path(tmp) / "allowed"
+    allowed.write_text(f"test@example.com {key.with_suffix('.pub').read_text()}")
+    for name, value in (
+        ("gpg.format", "ssh"),
+        ("user.signingkey", str(key)),
+        ("gpg.ssh.allowedSignersFile", str(allowed)),
+        ("commit.gpgsign", "true"),
+    ):
+        git(repo, "config", name, value)
+
+
+def test_the_user_configuration_does_not_change_the_answer() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        repo = make_repo(tmp)
-        commit(repo, LEAKY)
-        layer = trailer_guard.Layer("origin/main", "HEAD", None)
-        with mock.patch.dict(os.environ, fake_git(tmp, SHOWS_SIGNATURES), clear=True):
-            (found,) = trailer_guard.own_commits(repo, layer, "")
-        assert found.header.endswith(" feat: lower leaks"), found
-        assert "Good signature" not in found.header, found
+        repo = make_stack(tmp, lower="feat: нижний\n")
+        sign_commits(repo, tmp)
+        commit(repo, "feat: upper é\n\nClaude-Session: https://x/y\n")
+        commands = (
+            ("git commit --amend", "PostToolUse"),
+            ("git push", "PreToolUse"),
+            ("gh stack submit", "PreToolUse"),
+        )
+        plain = [run_hook(repo, command=command, event=event) for command, event in commands]
+        assert [code for code, _ in plain] == [2, 2, 2], plain
+        for _, err in plain:
+            assert "1 commit carries a Claude-Session line on this branch" in err, err
+            assert rev(repo, "part-1") in recipe_from(err), err
+        for name, value in (
+            ("log.showSignature", "true"),
+            ("i18n.logOutputEncoding", "UTF-16"),
+            ("i18n.logOutputEncoding", "ISO-8859-5"),
+            ("i18n.commitEncoding", "KOI8-R"),
+            ("log.decorate", "full"),
+            ("format.pretty", "fuller"),
+            ("color.ui", "always"),
+            ("log.date", "iso"),
+            ("core.pager", "false"),
+        ):
+            git(repo, "config", name, value)
+            changed = [run_hook(repo, command=command, event=event) for command, event in commands]
+            assert changed == plain, (name, value, changed)
+            git(repo, "config", "--unset", name)
 
 
 def test_a_ref_without_a_name_is_skipped() -> None:

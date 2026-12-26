@@ -66,6 +66,12 @@ BASE_SCAN: Final[int] = 20
 # <revision>`. Repo-wide would fit one layer of a stack only, and set to the
 # parent it would silence the guard on the parent itself.
 OVERRIDE_KEY: Final[str] = "trailerGuardBase"
+# The user's settings that change what git prints in the formats used here: one
+# puts signature lines between the commits, the other picks the encoding.
+FIXED_CONFIG: Final[tuple[str, ...]] = (
+    *("-c", "log.showSignature=false"),
+    *("-c", "i18n.logOutputEncoding=UTF-8"),
+)
 DISABLE_COMMAND: Final[str] = "claude plugin disable trailer-guard@claude-code-companions"
 
 SESSION_KEY: Final[str] = "claude-session"
@@ -251,7 +257,9 @@ def invokes(command: str, pattern: re.Pattern[str]) -> bool:
 def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     # Paths, names and messages are UTF-8 whatever the locale says, and bytes that
     # are not survive the way out of git and back in.
-    argv = [arg.encode("utf-8", "surrogateescape") for arg in ("git", "-C", cwd, *args)]
+    argv = [
+        arg.encode("utf-8", "surrogateescape") for arg in ("git", *FIXED_CONFIG, "-C", cwd, *args)
+    ]
     try:
         done = subprocess.run(
             argv,
@@ -452,7 +460,7 @@ def signs_off(root: str, base: str) -> bool:
 def own_commits(root: str, layer: Layer, me: str) -> list[Commit]:
     """This author's commits in the layer; a header is the short sha and the subject."""
     # A commit message can hold any byte but NUL.
-    log = ["log", "-z", "--no-show-signature", "--no-merges", "--format=%h %s%x00%ae%x00%B"]
+    log = ["log", "-z", "--no-merges", "--format=%h %s%x00%ae%x00%B"]
     fields = git([*log, f"{layer.lower}..{layer.upper}"], root).split("\0")
     out: list[Commit] = []
     for at in range(0, len(fields) - 2, 3):
