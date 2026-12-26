@@ -237,7 +237,10 @@ def measure(opts: Arguments, command: str, label: str, log_path: str) -> str:
         return "fail"
     if not opts.metric:
         return "pass" if code == 0 else "fail"
-    value = extract(opts.metric, output)
+    try:
+        value = extract(opts.metric, output)
+    except ValueError as error:
+        raise ValueError(f"{label}: {error} — see {log_path}") from None
     if value is not None:
         return _shortest(value)
     if opts.metric_missing == "error":

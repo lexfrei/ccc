@@ -537,6 +537,16 @@ def test_a_command_within_the_limit_reports_as_usual() -> None:
     assert runner.execute("exit 3", True, 30.0, None) == (3, "")
 
 
+def test_a_metric_that_cannot_be_read_names_the_run_and_its_log() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        opened(store)
+        argv = ("flaky-lockfile", "--store", store, "--cmd", "echo p95=nan", "--only", "2")
+        code, _, err = run_cli("run.py", *argv, "--metric", r"p95=(\S+)")
+        assert code == 2
+        assert "sweep 1/1 run 2: --metric captured 'nan', which is not a finite number" in err
+        assert "run-2-sweep-1.log" in err
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
