@@ -77,13 +77,16 @@ STACK_FIELDS: str = " stack { number size } stackEntry { position }"
 NO_STACK_FIELD: Final[re.Pattern[str]] = re.compile(
     r"Field 'stack(?:Entry)?' doesn't exist on type 'PullRequest'"
 )
+# enough comments from the end of a thread to find the last submitted one behind unsent replies
+THREAD_TAIL: Final[int] = 10
 PR_CONNECTIONS: Final[dict[str, str]] = {
     "reviewRequests": (
         "requestedReviewer { __typename ... on User { login } ... on Bot { login }"
         " ... on Mannequin { login } ... on Team { slug } }"
     ),
     "reviewThreads": (
-        "isResolved comments(last: 1) { nodes { author { login __typename } createdAt } }"
+        f"isResolved comments(last: {THREAD_TAIL}) {{ nodes {{"
+        " author { login __typename } createdAt state } }"
     ),
     "reviews": "author { login __typename } state submittedAt body commit { oid }",
     "comments": "author { login __typename } createdAt body",
@@ -361,6 +364,9 @@ def _reviewer(raw: Json) -> str | None:
 
 def _thread(raw: Json) -> Thread:
     comments = raw["comments"]["nodes"].maybe(Json.items) or []
+    # a pending comment is a draft that only its author sees, so it answers nothing yet
+    while comments and comments[-1].maybe(lambda c: c["state"].text()) == "PENDING":
+        comments.pop()
     return Thread(
         resolved=raw["isResolved"].flag(),
         last_author=comments[-1].maybe(_author) if comments else None,

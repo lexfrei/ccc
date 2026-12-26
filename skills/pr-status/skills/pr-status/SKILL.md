@@ -42,7 +42,7 @@ Rows come sorted by repository and number, except that the rows of one stack are
 - **Conflict**: `yes` for a conflicting or dirty merge state, `unknown` when GitHub still has not computed it, `—` for a PR that is no longer open.
 - **Unanswered**, counted against the author's last comment or review on the PR:
   - `changes requested: …` — human reviewers whose latest decisive review is a change request; a bot's change request is not listed. It stands until they approve or dismiss it, whatever the author replied.
-  - `threads` — unresolved review threads whose last comment is not the author's.
+  - `threads` — unresolved review threads whose last submitted comment is not the author's. A pending comment, a draft that only its writer sees, does not count as an answer. This follows GitHub's schema and was not observed against the live API, because producing a pending comment means writing to a repository.
   - `bot findings outside threads` — findings CodeRabbit left in a review body or an overflow comment without a thread of their own (see [Review bots](#review-bots)), posted after the author's last word. These never show up as threads.
   - `review comments` — non-empty bodies of human reviews submitted as plain comments, not approvals or change requests, after the author's last word.
   - `comments` — human issue comments after the author's last word.
@@ -113,6 +113,7 @@ In a body or comment without the `actionable-findings-layout:v1` marker, a secti
 - Discovery reads GitHub's search index, so a PR opened moments ago may not be listed yet.
 - `OR`, `AND` and parentheses rely on GitHub's advanced issue search, which the script requests and which was checked on github.com. A server without it rejects `OR` between qualifiers and reads parentheses as words, so such a query fails or comes back empty there; a query of qualifiers only, the default included, is sent without parentheses and reads the same on both.
 - `NOT` applies to words only. A qualifier is excluded with `-`, as in `-author:x`; `NOT author:x` finds nothing, without an error.
+- The last 10 comments of a thread are read. When all of them are pending, the thread is not counted.
 - Every deleted account reads as `ghost`, and GitHub's answer has nothing that tells two of them apart. On a PR whose author was deleted, the words of other deleted accounts therefore count as the author's own.
 - Architecture findings CodeRabbit lists as markdown bullets in a body without row markers, such as a `> [!WARNING]` list or an `Advisory architecture findings` block, are not counted.
 - A row's parent is one open PR of the same repository whose head branch is the row's base; when several share that head branch, any one of them is taken. Only the first 10 open PRs from that branch are read, including PRs into other repositories, so a branch that 10 or more PRs into other repositories use as their head can hide the parent.

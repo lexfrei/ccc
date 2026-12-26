@@ -83,7 +83,8 @@ def summarize(raw: Raw, now: datetime.datetime = NOW) -> Summary:
 
 
 def thread(author: Raw, at: str, resolved: bool = False) -> Raw:
-    return {"isResolved": resolved, "comments": {"nodes": [{"author": author, "createdAt": at}]}}
+    said = {"author": author, "createdAt": at, "state": "SUBMITTED"}
+    return {"isResolved": resolved, "comments": {"nodes": [said]}}
 
 
 def review(author: Raw, state: str, at: str, body: str = "", commit: str = HEAD) -> Raw:
@@ -142,6 +143,28 @@ class Threads(unittest.TestCase):
             NOW,
         )
         self.assertEqual(s["open_threads"], 1)
+
+    def test_a_reply_not_submitted_yet_is_not_the_last_word(self) -> None:
+        def said(login: str, state: str) -> Raw:
+            return {"author": user(login), "createdAt": "2026-12-10T00:00:00Z", "state": state}
+
+        asked, draft = said("rev", "SUBMITTED"), said("me", "PENDING")
+        for comments, still_open in (
+            ([asked, draft], 1),
+            ([asked, draft, draft], 1),
+            ([asked, said("me", "SUBMITTED"), draft], 0),
+            ([said("me", "SUBMITTED"), said("rev", "PENDING")], 0),
+            ([said("rev", "PENDING")], 0),
+        ):
+            unresolved = {"isResolved": False, "comments": {"nodes": comments}}
+            s = summarize(node(reviewThreads={"nodes": [unresolved]}), NOW)
+            self.assertEqual(s["open_threads"], still_open)
+
+    def test_the_state_of_the_last_comments_of_a_thread_is_asked_for(self) -> None:
+        self.assertRegex(
+            pr_status.first_query(),
+            r"isResolved comments\(last: 10\) \{[^}]*\{[^}]*\} createdAt state",
+        )
 
 
 class ReviewBodies(unittest.TestCase):
@@ -1734,7 +1757,12 @@ class BrokenResponses(unittest.TestCase):
         code, rows = self.rows(
             self.answer(
                 reviewThreads=connection(
-                    [{**thread(user("x"), at), "comments": {"nodes": [{"author": None}]}}]
+                    [
+                        {
+                            **thread(user("x"), at),
+                            "comments": {"nodes": [{"author": None, "state": "SUBMITTED"}]},
+                        }
+                    ]
                 ),
                 reviews=connection(
                     [{**review(user("x"), "CHANGES_REQUESTED", at), "author": None}]
