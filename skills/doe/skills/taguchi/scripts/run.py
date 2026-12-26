@@ -121,6 +121,9 @@ def pending(
 def measure(opts: Arguments, command: str, label: str, log_path: str) -> str:
     """Execute one run and reduce it to the outcome the journal keeps."""
     code, output = execute(command, opts.shell, opts.timeout, log_path)
+    # The output of a killed run is partial, so a number in it measured nothing.
+    if code is None:
+        return "fail"
     if not opts.metric:
         return "pass" if code == 0 else "fail"
     value = extract(opts.metric, output)

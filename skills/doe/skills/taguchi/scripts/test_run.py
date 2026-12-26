@@ -293,6 +293,18 @@ def test_timeout_with_output_on_one_stream_is_reported() -> None:
             )
 
 
+def test_a_timed_out_run_is_a_fail_even_when_the_metric_matches() -> None:
+    expired = subprocess.TimeoutExpired("bench", 1.5, output=b"p95=7", stderr=None)
+    for metric in (r"p95=([0-9]+)", r"after ([0-9.]+)s", r"p99=([0-9]+)"):
+        with tempfile.TemporaryDirectory() as store:
+            opened(store)
+            with mock.patch.object(subprocess, "run", side_effect=expired):
+                runner.main(
+                    ["flaky-lockfile", "--cmd", "true", "--metric", metric, "--store", store]
+                )
+            assert results(store) == [["fail"]] * 4, metric
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
