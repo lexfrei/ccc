@@ -548,7 +548,7 @@ def split_report(
     lines: list[str] = []
     for effect in ranked:
         guilty = [level for level, rate in effect.means.items() if rate > 0]
-        if len(guilty) == 1:
+        if len(guilty) == 1 and len(effect.means) > 1:
             lines.append(f"Clean split: every failure sits at **{effect.factor}={guilty[0]}**.")
     odds = false_split_odds(rows, factors, fired)
     if odds is not None and lines:

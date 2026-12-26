@@ -503,6 +503,17 @@ def test_surviving_runs_keep_their_numbers() -> None:
     assert "| 2 | " not in report
 
 
+def test_a_column_that_never_varies_is_not_accused() -> None:
+    rows = [{**row, "arch": "arm"} for row in rows_with(["pass", "pass", "fail", "fail"])]
+    report = analyze(rows, [*FACTORS, "arch"], ["result"], [], None, None)
+    # By hand: one level holds both failures of four runs in 2 * C(2,2) / C(4,2) = 1/3
+    # of the draws for each two-level factor, three of them make 1.00; the one level
+    # of arch holds them in C(4,2) / C(4,2) = 1 of the draws, so it says nothing.
+    assert "chance alone produces about 1.00 clean splits" in report
+    assert "every failure sits at **os=macos**" in report
+    assert "arch=arm" not in report
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
