@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import locale
 import math
 import os
 import tempfile
 from typing import Final
+from unittest import mock
 
 from analyze import (
     Row,
@@ -15,6 +17,7 @@ from analyze import (
     level_means,
     permutation_p,
     read_outcomes,
+    read_rows,
     signal_to_noise,
 )
 from run_cli import Result, run_cli
@@ -415,6 +418,40 @@ def test_steering_search_is_capped() -> None:
 def test_line_breaks_in_levels_do_not_break_the_table() -> None:
     rows = [{"os": "two\nlines", "result": "10"}, {"os": "c", "result": "20"}]
     assert "| os | two lines: 10 |" in analyze(rows, ["os"], ["result"], [], None, None)
+
+
+def test_a_sheet_in_the_encoding_of_the_locale_is_read() -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "results.csv")
+        with open(path, "wb") as handle:
+            handle.write("drink,result\n\u8336,10\n\u6c34,20\n".encode("gbk"))
+        with mock.patch.object(locale, "getpreferredencoding", return_value="gbk"):
+            assert [row["drink"] for row in read_rows(path)] == ["\u8336", "\u6c34"]
+        with mock.patch.object(locale, "getpreferredencoding", return_value="utf-8"):
+            code, _, err = run_cli("analyze.py", path)
+        assert code == 2
+        assert f"{path} is not readable as text: 'utf-8' codec" in err
+
+
+def test_a_byte_order_mark_is_not_part_of_the_first_column() -> None:
+    code, out, _ = report_on("\ufeffrun,os,result\n1,a,10\n2,b,20\n")
+    assert code == 0
+    # By hand: 20 - 10 = 10 for the only factor; the run number is not one.
+    assert "| os | a: 10 | b: 20 | 10 |" in out
+    assert "Ranked by effect size: os." in out
+
+
+def test_a_csv_whose_columns_do_not_line_up_is_refused() -> None:
+    assert "row 1 has a value outside the named columns: '2'" in refusal("os,result\na,1,2\nb,3\n")
+    assert "outside the named columns: 'x'" in refusal("os,result,\na,1,x\nb,3,\n")
+    assert "column named twice in the CSV: result" in refusal("os,result, result\na,1,5\nb,2,6\n")
+    assert "not readable as CSV" in refusal(f"os,result\n{'a' * 140_000},1\nb,2\n")
+
+
+def test_empty_trailing_columns_are_not_a_factor() -> None:
+    code, out, _ = report_on("os,result,,\na,10,,\nb,20\n\n")
+    assert code == 0
+    assert "Ranked by effect size: os." in out
 
 
 if __name__ == "__main__":

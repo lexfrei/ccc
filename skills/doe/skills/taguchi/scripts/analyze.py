@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
+import locale
 import math
 import random
 import sys
@@ -73,13 +75,38 @@ class Arguments(argparse.Namespace):
 
 
 def read_rows(path: str) -> list[Row]:
-    with open(path, newline="") as handle:
-        rows = [
-            {(k or "").strip(): (v or "").strip() for k, v in row.items()}
-            for row in csv.DictReader(handle)
-        ]
-    if not rows:
+    """Data rows keyed by column name; cells missing from a short row are empty."""
+    # A spreadsheet's "CSV UTF-8" starts with a byte order mark, which would
+    # otherwise become part of the first column's name.
+    with open(path, "rb") as handle:
+        data = handle.read()
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        # `experiment.py csv > results.csv` writes in the encoding of the locale.
+        try:
+            text = data.decode(locale.getpreferredencoding(False))
+        except UnicodeDecodeError as error:
+            raise ValueError(f"{path} is not readable as text: {error}") from None
+    try:
+        reader = csv.reader(io.StringIO(text, newline=""))
+        records = [[cell.strip() for cell in record] for record in reader if record]
+    except csv.Error as error:
+        raise ValueError(f"{path} is not readable as CSV: {error}") from None
+    header, body = records[0] if records else [], records[1:]
+    if not body:
         raise ValueError("no data rows in the CSV")
+    names = [name for name in header if name]
+    repeated = sorted({name for name in names if names.count(name) > 1})
+    if repeated:
+        raise ValueError(f"column named twice in the CSV: {', '.join(repeated)}")
+    rows: list[Row] = []
+    for number, record in enumerate(body, 1):
+        for i, cell in enumerate(record):
+            if cell and (i >= len(header) or not header[i]):
+                raise ValueError(f"row {number} has a value outside the named columns: {cell!r}")
+        cells = [*record, *[""] * (len(header) - len(record))]
+        rows.append({name: cells[i] for i, name in enumerate(header) if name})
     return rows
 
 
