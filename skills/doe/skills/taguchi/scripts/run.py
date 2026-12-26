@@ -20,6 +20,7 @@ the output as a number.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import errno
 import math
 import os
@@ -27,10 +28,11 @@ import random
 import re
 import shlex
 import shutil
+import signal
 import string
 import subprocess
 import sys
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Final, Literal, NamedTuple
 
 import experiment
@@ -128,17 +130,71 @@ def _join(stdout: str, stderr: str) -> str:
     return f"{stdout}\n{stderr}" if fused else stdout + stderr
 
 
+def _kill_group(leader: int) -> None:
+    # EPERM is macOS's answer when only zombies are left in the group.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(leader, signal.SIGKILL)
+
+
+@contextlib.contextmanager
+def _signals_raise() -> Iterator[None]:
+    """Make SIGTERM, SIGHUP and SIGQUIT unwind this process before they end it.
+
+    The command is outside the group such a signal goes to. One that is
+    ignored, as SIGHUP is under nohup, stays ignored.
+    """
+
+    def leave(number: int, _: object) -> None:
+        raise SystemExit(128 + number)
+
+    fatal = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+    before = {n: signal.getsignal(n) for n in fatal if signal.getsignal(n) != signal.SIG_IGN}
+    for number in before:
+        signal.signal(number, leave)
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+
+
+def run_limited(
+    command: str | list[str], use_shell: bool, timeout: float
+) -> subprocess.CompletedProcess[str]:
+    """subprocess.run whose timeout, Ctrl-C or SIGTERM also ends what the command started.
+
+    A child left running would load the machine under the next measurements.
+    """
+    with (
+        _signals_raise(),
+        subprocess.Popen(
+            command,
+            shell=use_shell,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            errors="replace",
+            start_new_session=True,
+        ) as process,
+    ):
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            _kill_group(process.pid)
+            raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def execute(command: str, use_shell: bool, timeout: float | None, log_path: str | None) -> Outcome:
     code: int | None
     try:
-        completed = subprocess.run(
-            command if use_shell else shlex.split(command),
-            shell=use_shell,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=timeout,
-        )
+        argv = command if use_shell else shlex.split(command)
+        if timeout is None:
+            completed = subprocess.run(
+                argv, shell=use_shell, capture_output=True, text=True, errors="replace"
+            )
+        else:
+            completed = run_limited(argv, use_shell, timeout)
         output = _join(completed.stdout, completed.stderr)
         code = completed.returncode
     except subprocess.TimeoutExpired as expired:
@@ -208,7 +264,12 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
     )
     parser.add_argument("--randomize", action="store_true", help="shuffle order per sweep")
     parser.add_argument("--seed", type=int, help="fix the shuffle for reproducibility")
-    parser.add_argument("--timeout", type=float, help="seconds per run; a timeout is a fail")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        help="seconds per run; a timeout is a fail and ends the processes the command started; "
+        "with this option the command has no terminal, so it cannot ask for a password",
+    )
     parser.add_argument("--shell", action="store_true", help="run through the shell")
     parser.add_argument(
         "--only", type=int, action="append", help="run just these rows, where results are missing"

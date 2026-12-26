@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
+from functools import partial
 from typing import Final
 from unittest import mock
 
@@ -206,7 +210,7 @@ def test_redo_replaces_rather_than_adds() -> None:
 
 def test_timeout_keeps_what_both_streams_said() -> None:
     expired = subprocess.TimeoutExpired("bench", 1.5, output=b"out \xff", stderr=b" err")
-    with mock.patch.object(subprocess, "run", side_effect=expired):
+    with mock.patch.object(runner, "run_limited", side_effect=expired):
         code, output = runner.execute("bench", False, 1.5, None)
     assert code is None
     assert output == "out \ufffd\n err\n[timed out after 1.5s]"
@@ -290,7 +294,7 @@ def test_timeout_with_output_on_one_stream_is_reported() -> None:
     streams: list[tuple[bytes | None, bytes | None]] = [(b"said", None), (None, b"said")]
     for stdout, stderr in streams:
         expired = subprocess.TimeoutExpired("bench", 1.5, output=stdout, stderr=stderr)
-        with mock.patch.object(subprocess, "run", side_effect=expired):
+        with mock.patch.object(runner, "run_limited", side_effect=expired):
             assert runner.execute("bench", False, 1.5, None) == (
                 None,
                 "said\n[timed out after 1.5s]",
@@ -462,6 +466,75 @@ def test_only_fills_in_what_is_missing() -> None:
         assert out == "nothing left to run — the rows named by --only have their results\n"
         assert run_cli("run.py", *argv, "--only", "2").code == 0
         assert results(store) == [["pass", "pass"], ["pass", "fail"], [], []]
+
+
+def is_running(pid: int) -> bool:
+    """Whether the process still executes; one that was killed may linger as a zombie."""
+    listed = subprocess.run(
+        ["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False
+    )
+    return listed.stdout.strip() != "" and not listed.stdout.strip().startswith("Z")
+
+
+def child_outlives(stop: Callable[[], object]) -> bool:
+    """Call `stop` in the wait for a shell that has started a child of its own."""
+    children: list[int] = []
+
+    def interrupted(process: subprocess.Popen[str], *_: object, **__: object) -> None:
+        assert process.stdout is not None
+        children.append(int(process.stdout.readline()))
+        stop()
+
+    patched = mock.patch.object(subprocess.Popen, "communicate", interrupted)
+    with patched, contextlib.suppress(KeyboardInterrupt, SystemExit):
+        runner.execute("tail -f /dev/null & echo $!; wait", True, 30.0, None)
+    try:
+        return is_running(children[0])
+    finally:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.kill(children[0], signal.SIGKILL)
+
+
+def test_a_timeout_ends_what_the_command_started() -> None:
+    timeout = mock.Mock(side_effect=subprocess.TimeoutExpired("sh", 30.0))
+    assert not child_outlives(timeout)
+
+
+def test_ctrl_c_ends_what_the_command_started() -> None:
+    assert not child_outlives(lambda: signal.raise_signal(signal.SIGINT))
+
+
+def test_a_fatal_signal_ends_what_the_command_started() -> None:
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+        before = signal.getsignal(number)
+        assert not child_outlives(partial(signal.raise_signal, number))
+        assert signal.getsignal(number) == before
+
+
+def test_a_fatal_signal_leaves_with_its_own_exit_code() -> None:
+    with mock.patch.object(
+        subprocess.Popen, "communicate", lambda *_, **__: signal.raise_signal(signal.SIGTERM)
+    ):
+        try:
+            runner.run_limited("exec tail -f /dev/null", True, 30.0)
+        except SystemExit as error:
+            assert error.code == 128 + signal.SIGTERM
+            return
+    raise AssertionError("the signal was swallowed")
+
+
+def test_an_ignored_hangup_stays_ignored() -> None:
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        hangup = "kill -HUP $PPID; echo survived"
+        assert runner.execute(hangup, True, 30.0, None) == (0, "survived\n")
+    finally:
+        signal.signal(signal.SIGHUP, before)
+
+
+def test_a_command_within_the_limit_reports_as_usual() -> None:
+    assert runner.execute("printf 'p95=5'", False, 30.0, None) == (0, "p95=5")
+    assert runner.execute("exit 3", True, 30.0, None) == (3, "")
 
 
 if __name__ == "__main__":
