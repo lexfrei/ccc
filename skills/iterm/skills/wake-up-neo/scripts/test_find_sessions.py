@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -113,7 +114,15 @@ def test_a_session_resumes_from_the_project_it_was_launched_in() -> None:
         config = make_config(Path(tmp) / "config")
         checkout = Path(tmp) / "checkout"
         (checkout / "sub").mkdir(parents=True)
-        subprocess.run(["git", "init", "--quiet", str(checkout)], check=True)
+        (Path(tmp) / "outside").mkdir()
+        # Neither the user's git configuration nor a repository around TMPDIR may be found.
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env |= {
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CEILING_DIRECTORIES": str(Path(tmp).resolve()),
+        }
+        subprocess.run(["git", "init", "--quiet", str(checkout)], env=env, check=True)
         elsewhere = Path(tmp) / "config" / "projects" / "-checkout" / "memory"
         elsewhere.mkdir(parents=True)
         # The launch directory lies outside the tail the detector reads for everything else.
@@ -122,26 +131,36 @@ def test_a_session_resumes_from_the_project_it_was_launched_in() -> None:
             {"type": "user", "cwd": str(elsewhere)},
             {"type": "system", "subtype": "turn_duration"},
         ]
-        write_session(config, "manager", filler + later, BOOT - 3600, cwd=str(checkout / "sub"))
+        write_session(config, "manager", filler + later, BOOT - 3600, cwd="checkout/sub")
         write_session(config, "worker", later, BOOT - 1800, cwd="/repo/.claude/worktrees/wt")
         write_session(
             config,
             "long-first-prompt",
             later,
             BOOT - 900,
-            cwd=str(checkout),
+            cwd="checkout",
             text="x" * (TAIL_BYTES + 10),
         )
+        write_session(config, "no-repository", later, BOOT - 600, cwd="outside")
 
-        found = find_sessions(config, boot_time=BOOT, days=14)
+        # TMPDIR may lie inside a worktree, where an absolute launch directory would be cut at the
+        # worktree marker before git is asked. A relative one gets to git under any TMPDIR.
+        previous = Path.cwd()
+        os.chdir(tmp)
+        try:
+            with patch.dict(os.environ, env, clear=True):
+                found = find_sessions(config, boot_time=BOOT, days=14)
+        finally:
+            os.chdir(previous)
 
         root = str(checkout.resolve())
         assert [(s["session_id"], s["root"]) for s in found] == [
             ("manager", root),
             ("worker", "/repo"),
             ("long-first-prompt", root),
+            ("no-repository", "outside"),
         ]
-        assert found[0]["command"] == f"cd {root} && claude --resume manager"
+        assert found[0]["command"] == f"cd {shlex.quote(root)} && claude --resume manager"
         assert found[0]["cwd"] == str(elsewhere)
 
 
