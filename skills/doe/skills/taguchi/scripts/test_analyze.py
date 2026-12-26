@@ -785,6 +785,19 @@ def test_repeats_are_shown_as_recorded() -> None:
     assert "| 2 | 1000000, 0.0000125 |" in out
 
 
+def test_a_run_with_one_failed_repeat_is_described_as_such() -> None:
+    # a=1 measured 10 once and failed once; its mean must come from the other two runs.
+    rows = [{**row, "y1": "20", "y2": "22"} for row in L9_ROWS]
+    rows[0].update(y1="10", y2="fail")
+    rows[4].update(y1="fail", y2="fail")
+    report = analyze(rows, ["a", "b"], ["y1", "y2"], [], None, None)
+    assert "**In 2 of 9 runs at least one repeat produced no measurement**" in report
+    assert "1 of them measured something in another repeat" in report
+    assert "runs produced no measurement**" not in report
+    # (20 + 22) / 2 = 21 for every surviving run, the discarded 10 included nowhere.
+    assert "| a | 1: 21 | 2: 21 | 3: 21 | 0 |" in report
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

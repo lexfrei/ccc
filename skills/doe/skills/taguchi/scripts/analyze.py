@@ -221,11 +221,21 @@ def _as_recorded(value: float) -> str:
 
 
 def censored_report(
-    rows: Sequence[Row], factors: Sequence[str], censored: Sequence[bool]
+    rows: Sequence[Row], factors: Sequence[str], censored: Sequence[bool], partial: int
 ) -> list[str]:
-    """Which levels the runs that produced no measurement are sitting on."""
+    """Which levels the runs that produced no measurement are sitting on.
+
+    `partial` of those runs did measure something in another repeat.
+    """
+    share = f"{sum(censored)} of {len(rows)} runs"
     lines = [
-        f"**{sum(censored)} of {len(rows)} runs produced no measurement** — they failed, "
+        f"**In {share} at least one repeat produced no measurement** — it failed, timed "
+        f"out or was disqualified. {partial} of them measured something in another repeat, "
+        "and those numbers are left out: averaging only the repeats that survived would "
+        "make a level that fails look better than it is. A failure is data, not a gap: the "
+        "levels these runs share are the ones driving it.\n"
+        if partial
+        else f"**{share} produced no measurement** — they failed, "
         "timed out or were disqualified. That is data, not a gap: the levels "
         "they share are the ones driving the failure.\n",
         "| Factor | failure rate per level | Δ | p |",
@@ -743,7 +753,8 @@ def analyze(
     lines: list[str] = []
 
     if any(censored):
-        lines.extend(censored_report(rows, factors, censored))
+        partial = sum(None in values and any(v is not None for v in values) for values in runs)
+        lines.extend(censored_report(rows, factors, censored, partial))
         if sum(censored) > len(rows) - 4:
             lines.append(
                 "Too few rows measured anything for a main-effects pass on the "
