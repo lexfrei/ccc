@@ -38,6 +38,7 @@ The scripts run on their own from the plugin directory:
 python3 skills/wake-up-neo/scripts/find_sessions.py --days 7
 echo '[["cd ~/src/app && claude --resume <id>"]]' | uv run --script skills/wake-up-neo/scripts/open_windows.py
 python3 skills/wake-up-neo/scripts/test_find_sessions.py
+python3 skills/wake-up-neo/scripts/test_open_windows.py
 ```
 
 ### iterm-session
@@ -121,12 +122,11 @@ python3 scripts/test_unattended_mark.py
 
 ## Type checks and linting
 
-The hooks and the Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
+These commands cover the plugin's Python files and are run from the plugin directory:
 
 ```bash
 uvx mypy --strict scripts/*.py
-uvx --with iterm2 mypy --strict skills/session-watch/scripts/*.py
-uvx --with iterm2 mypy --strict skills/iterm-session/scripts/*.py skills/iterm-session/tests/*.py
-uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts skills/session-watch skills/iterm-session
-uvx ruff format --isolated --line-length 100 --check scripts skills/session-watch skills/iterm-session
+uvx --with iterm2 mypy --strict skills/wake-up-neo/scripts/*.py skills/session-watch/scripts/*.py skills/iterm-session/scripts/*.py skills/iterm-session/tests/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts skills
+uvx ruff format --isolated --line-length 100 --check scripts skills
 ```
