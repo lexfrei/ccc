@@ -556,6 +556,22 @@ def test_scores_that_differ_by_rounding_alone_are_ties() -> None:
     assert "1. Stability: nothing" in report
 
 
+def test_a_covariate_is_not_accused_of_a_rounding_error() -> None:
+    # Every run mean is 0 by hand, so no level of the covariate differs from another.
+    rows = [{**row, "cov_t": row["a"]} for row in cancelling("0.1,0.2,-0.3", "0.3,-0.2,-0.1")]
+    report = analyze(rows, ["a", "b", "c", "d"], ["y1", "y2", "y3"], ["cov_t"], None, None)
+    assert "Covariate `cov_t`" in report
+    assert "hole in the balance" not in report
+
+
+def test_a_covariate_without_any_effect_is_not_accused() -> None:
+    rows = [{**row, "cov_t": "xyyx"[i]} for i, row in enumerate(rows_with(["pass"] * 4))]
+    report = analyze(rows, FACTORS, ["result"], ["cov_t"], None, None)
+    # By hand: no run failed, so both failure rates are 0 / 2 and their spread is 0.
+    assert "Covariate `cov_t`: x=0, y=0 (spread 0)." in report
+    assert "hole in the balance" not in report
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

@@ -595,7 +595,11 @@ def split_report(
 
 
 def covariate_report(
-    rows: Sequence[Row], covariate: str, scores: Sequence[float], biggest: float
+    rows: Sequence[Row],
+    covariate: str,
+    scores: Sequence[float],
+    biggest: float,
+    tolerance: float,
 ) -> list[str]:
     groups: defaultdict[str, list[float]] = defaultdict(list)
     for i, row in enumerate(rows):
@@ -606,7 +610,7 @@ def covariate_report(
         + ", ".join(f"{k}={_num(v)}" for k, v in means.items())
         + f" (spread {_num(spread(means))})."
     ]
-    if spread(means) >= biggest * 0.5:
+    if spread(means) > tolerance and spread(means) >= biggest * 0.5:
         lines.append(
             "  It tracks the outcome about as strongly as the ranked factors "
             "do — a hole in the balance the array guarantees only for assigned "
@@ -690,7 +694,8 @@ def analyze(
         lines.extend(split_report(rows, factors, ranked, fired))
 
     for covariate in covariates:
-        lines.extend(covariate_report(rows, covariate, scores, max(e.delta for e in ranked)))
+        biggest = max(e.delta for e in ranked)
+        lines.extend(covariate_report(rows, covariate, scores, biggest, tolerance))
     if covariates:
         lines.append("")
 
