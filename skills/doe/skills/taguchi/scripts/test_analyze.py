@@ -473,6 +473,22 @@ def test_a_level_named_nan_does_not_scramble_the_order() -> None:
     assert list(level_means(rows, "mode", [1.0, 2.0, 3.0])) == ["nan", "8", "1"]
 
 
+def test_an_undefined_ratio_says_why() -> None:
+    for values, goal, reason in (
+        ([0.0, 0.0], "minimize", "every outcome is zero"),
+        ([-1.0, 1.0], "target", "mean is zero"),
+        ([1e200, 1.0], "minimize", "too large or small"),
+        ([1e-170, 1.0], "maximize", "too large or small"),
+    ):
+        try:
+            signal_to_noise(values, goal)
+        except ValueError as error:
+            assert reason in str(error), (values, goal)
+            continue
+        raise AssertionError(f"scored {goal} on {values}")
+    assert math.isclose(signal_to_noise([0.0, 2.0], "minimize"), -10 * math.log10(2))
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

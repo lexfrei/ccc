@@ -250,7 +250,11 @@ def signal_to_noise(values: Sequence[float], goal: str) -> float:
     stated target is for is `steer_to_target` — step two of the answer.
     """
     n = len(values)
+    if any(v and not 1e-150 < abs(v) < 1e150 for v in values):
+        raise ValueError("S/N squares the outcomes, and these are too large or small for that")
     if goal == "minimize":
+        if not any(values):
+            raise ValueError("minimize S/N is undefined for a run whose every outcome is zero")
         return -10 * math.log10(sum(v * v for v in values) / n)
     if goal == "maximize":
         if any(v == 0 for v in values):
@@ -266,6 +270,8 @@ def signal_to_noise(values: Sequence[float], goal: str) -> float:
         var = sum((v - mean) ** 2 for v in values) / (n - 1)
         if var == 0:
             raise ValueError("target S/N is undefined for zero variance in a run")
+        if mean * mean == 0:
+            raise ValueError("target S/N is undefined for a run whose mean is zero")
         return 10 * math.log10(mean * mean / var)
     raise ValueError(f"unknown goal: {goal}")
 
