@@ -206,7 +206,7 @@ def test_timeout_keeps_what_both_streams_said() -> None:
     with mock.patch.object(subprocess, "run", side_effect=expired):
         code, output = runner.execute("bench", False, 1.5, None)
     assert code is None
-    assert output == "out \ufffd err\n[timed out after 1.5s]"
+    assert output == "out \ufffd\n err\n[timed out after 1.5s]"
 
 
 def test_cli_runs_what_is_open_and_then_nothing() -> None:
@@ -330,6 +330,12 @@ def test_output_that_is_not_text_does_not_stop_the_sweep() -> None:
     code, output = runner.execute(r"printf 'p95=5 \377\n'", False, None, None)
     assert code == 0
     assert output == "p95=5 \ufffd\n"
+
+
+def test_streams_do_not_fuse_into_one_number() -> None:
+    _, output = runner.execute("printf 'p95=12'; printf '34\\n' >&2", True, None, None)
+    assert output == "p95=12\n34\n"
+    assert runner.extract(r"p95=([0-9]+)", output) == 12.0
 
 
 if __name__ == "__main__":

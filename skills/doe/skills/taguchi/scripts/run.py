@@ -81,6 +81,12 @@ def _text(stream: str | bytes | None) -> str:
     return stream.decode(errors="replace") if isinstance(stream, bytes) else stream or ""
 
 
+def _join(stdout: str, stderr: str) -> str:
+    """Both streams, never fused into one line: `12` and `34` are not `1234`."""
+    fused = stdout and stderr and not stdout.endswith("\n")
+    return f"{stdout}\n{stderr}" if fused else stdout + stderr
+
+
 def execute(command: str, use_shell: bool, timeout: float | None, log_path: str | None) -> Outcome:
     code: int | None
     try:
@@ -92,10 +98,10 @@ def execute(command: str, use_shell: bool, timeout: float | None, log_path: str 
             errors="replace",
             timeout=timeout,
         )
-        output = completed.stdout + completed.stderr
+        output = _join(completed.stdout, completed.stderr)
         code = completed.returncode
     except subprocess.TimeoutExpired as expired:
-        partial = _text(expired.stdout) + _text(expired.stderr)
+        partial = _join(_text(expired.stdout), _text(expired.stderr))
         output = f"{partial}\n[timed out after {timeout}s]"
         code = None
     if log_path:
