@@ -1243,10 +1243,47 @@ def test_quoting_decides_what_counts_as_run() -> None:
         assert not runs(cmd, push), cmd
 
 
+def test_asking_for_help_is_not_running() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        for cmd in (
+            "git push --help",
+            "git push -h",
+            "git -C . subtree push --help",
+            "gh pr create --help",
+            "gh stack submit -h",
+            "(git push -h)",
+            "git push --help>help.txt",
+        ):
+            assert run_hook(repo, command=cmd, event="PreToolUse") == (0, ""), cmd
+        for cmd in ("git commit --help", "git rebase -h", "gh stack rebase --help"):
+            assert run_hook(repo, command=cmd) == (0, ""), cmd
+        for cmd in (
+            "git push --push-option --help origin feature",
+            "git push -o -h origin feature",
+            "gh pr create --title --help",
+            "gh stack push --remote -h",
+            "git push --helpful",
+            "git push -hx",
+            'git push --help "$(git push origin feature)"',
+            'echo --help "$(git push origin feature)"',
+            "git push --help; git push",
+            "git push <<X\nfoo\nX --help",
+            'eval git push "-o " --help',
+            "eval git push '' --help",
+            'git push "  --help $(true)" origin feature',
+            "bash <<X\ngit push\n --help\nX",
+            "bash -c 'git push origin feature' --help",
+            "sudo -h host git push",
+        ):
+            code, err = run_hook(repo, command=cmd, event="PreToolUse")
+            assert code == 2, (cmd, err)
+
+
 def test_known_limits_stay_where_they_are() -> None:
     """Not the wanted answers: a change in any of them has to be a decision."""
     push, runs = trailer_guard.PUBLISH_RE, trailer_guard.invokes
-    assert runs("git push --help", push)
     assert not runs("git help push", push)
     assert not runs("g=git; $g push", push)
     assert not runs("$(command -v git) push", push)

@@ -112,12 +112,20 @@ GIT_GLOBAL: Final[str] = (
     r"(?:\s+(?:-[cC]\s+\S+|" + GIT_VALUE_OPT + r"\s+\S+"
     r"|--[\w-]+(?:=\S*)?|-\w))*"
 )
+# Right after the verb, a help flag makes the command print its help and nothing
+# else. Further along it may be the value of another option, as in
+# `git push --push-option --help`, and that one publishes. "Right after" is a
+# matter of spaces and tabs in the original line: a line feed starts a new
+# command, and CUT stands where text was taken out.
+NOT_HELP: Final[str] = r"(?![ \t]+(?:--help|-h)(?:[ \t\n;|&()<>]|$))"
+# Blank for every pattern but NOT_HELP.
+CUT: Final[str] = "\v"
 # Native-stack commands that publish every branch of the stack; sync does so
 # with --force-with-lease and is the main push path of a stack, and link pushes
 # each branch it is handed before looking up its PR. `gh stack rebase` is local
 # and is the stack's repair step.
 STACK_PUBLISH_RE: Final[re.Pattern[str]] = re.compile(
-    r"\bgh\s+stack\s+(submit|sync|push|merge|link)\b"
+    r"\bgh\s+stack\s+(submit|sync|push|merge|link)\b" + NOT_HELP
 )
 # The ways a commit message leaves this machine: send-pack is the plumbing
 # under push, imap-send uploads the mailbox to an IMAP server, subtree push
@@ -129,8 +137,8 @@ STACK_PUBLISH_RE: Final[re.Pattern[str]] = re.compile(
 # STACK_PUBLISH_RE is reused as an alternative here, so both stay in step.
 PUBLISH_RE: Final[re.Pattern[str]] = re.compile(
     r"\bgit\b" + GIT_GLOBAL + r"\s+(push|send-email|send-pack|imap-send"
-    r"|subtree\s+push|svn\s+(?:dcommit|set-tree)|p4\s+submit)\b|"
-    r"\bgh\s+pr\s+(create|ready|merge)\b|" + STACK_PUBLISH_RE.pattern
+    r"|subtree\s+push|svn\s+(?:dcommit|set-tree)|p4\s+submit)\b" + NOT_HELP + r"|"
+    r"\bgh\s+pr\s+(create|ready|merge)\b" + NOT_HELP + r"|" + STACK_PUBLISH_RE.pattern
 )
 
 # What the PostToolUse arm fires after: a command that can change the answer.
@@ -144,8 +152,8 @@ PUBLISH_RE: Final[re.Pattern[str]] = re.compile(
 # The verb has to sit where a git subcommand sits, as it does for publishing.
 LOCAL_RE: Final[re.Pattern[str]] = re.compile(
     r"\bgit\b" + GIT_GLOBAL + r"\s+(commit|merge|rebase|cherry-pick|revert|am"
-    r"|reset|checkout|switch|pull|filter-branch)\b|"
-    r"\bgh\s+stack\s+rebase\b|" + PUBLISH_RE.pattern
+    r"|reset|checkout|switch|pull|filter-branch)\b" + NOT_HELP + r"|"
+    r"\bgh\s+stack\s+rebase\b" + NOT_HELP + r"|" + PUBLISH_RE.pattern
 )
 
 
@@ -210,9 +218,10 @@ def strip_text(segment: str) -> tuple[str, list[str]]:
         if body and not re.search(r"\s", body):
             return body
         if not single and SUBST_RE.search(body):
-            return body
+            # Without its quotes, a flag after leading blanks would pass for one.
+            return re.sub(r"^\s", CUT, body)
         texts.append(body)
-        return " "
+        return CUT
 
     return QUOTE_RE.sub(quoted, segment), texts
 
@@ -231,7 +240,7 @@ def invokes(command: str, pattern: re.Pattern[str]) -> bool:
         code, texts = strip_text(segment)
         texts = [BODY_MARK_RE.sub(lambda mark: bodies[int(mark.group(1))], text) for text in texts]
         texts += [bodies[int(index)] for index in BODY_MARK_RE.findall(code)]
-        code = BODY_MARK_RE.sub(" ", code)
+        code = BODY_MARK_RE.sub(CUT, code)
         if pattern.search(code):
             return True
         if SHELL_RE.search(code) and any(pattern.search(text) for text in texts):
