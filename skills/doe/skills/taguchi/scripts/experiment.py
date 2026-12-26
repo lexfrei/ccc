@@ -28,7 +28,7 @@ import re
 import sys
 from collections.abc import Sequence
 from datetime import datetime
-from typing import Final, TypedDict
+from typing import Final, TypedDict, cast
 
 from design import COVARIATE_PREFIX, build, parse_spec, select
 
@@ -97,13 +97,53 @@ def path_for(slug: str, store: str = STORE) -> str:
     return os.path.join(store, f"{slug}.json")
 
 
+def parse_state(text: str) -> State:
+    """Read a journal, refusing one that lacks what the commands rely on."""
+    state: object = json.loads(text)
+    if not isinstance(state, dict):
+        raise ValueError("it is not a JSON object")
+
+    def need(holder: dict[str, object], key: str, kind: type | tuple[type, ...]) -> None:
+        if key not in holder:
+            raise ValueError(f"{key!r} is missing")
+        if not isinstance(holder[key], kind):
+            raise ValueError(f"{key!r} has the wrong type")
+
+    for key in ("slug", "title", "hypothesis", "status", "array"):
+        need(state, key, str)
+    need(state, "verdict", (str, type(None)))
+    need(state, "factors", dict)
+    need(state, "baselines", dict)
+    need(state, "runs", list)
+    state.setdefault("repeats", 1)
+    need(state, "repeats", int)
+    for side in ("good", "bad"):
+        need(state["baselines"], side, (str, type(None)))
+    for run in state["runs"]:
+        if not isinstance(run, dict):
+            raise ValueError("a run is not an object")
+        need(run, "run", int)
+        need(run, "values", dict)
+        need(run, "results", list)
+        need(run, "covariates", dict)
+        for name in state["factors"]:
+            need(run["values"], name, (str, int, float))
+        # A number typed in by hand means the same as the quoted one.
+        run["values"] = {name: str(value) for name, value in run["values"].items()}
+        run["results"] = [str(result) for result in run["results"]]
+        run["covariates"] = {name: str(value) for name, value in run["covariates"].items()}
+    return cast("State", state)
+
+
 def load(slug: str, store: str = STORE) -> State:
+    path = path_for(slug, store)
     try:
-        with open(path_for(slug, store)) as handle:
-            state: State = json.load(handle)
+        with open(path) as handle:
+            return parse_state(handle.read())
     except FileNotFoundError:
         raise ValueError(f"no experiment {slug!r} in {store}/ — `list` shows them") from None
-    return state
+    except (ValueError, RecursionError) as error:
+        raise ValueError(f"{path} is not a usable journal: {error}") from None
 
 
 def save(state: State, store: str = STORE) -> None:

@@ -205,6 +205,48 @@ def test_cli_reports_a_missing_experiment() -> None:
         assert err == f"error: no experiment 'nope' in {store}/ — `list` shows them\n"
 
 
+def test_a_damaged_journal_is_named_in_the_error() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        fresh(store)
+        path = f"{store}/flaky-lockfile.json"
+        with open(path) as handle:
+            good = handle.read()
+        damaged = {
+            "": "Expecting value",
+            "[]": "not a JSON object",
+            "{}": "'slug' is missing",
+            good.replace('"runs"', '"rans"'): "'runs' is missing",
+            good.replace('"repeats": 1', '"repeats": "2"'): "'repeats' has the wrong type",
+            good.replace('"good": null', '"good": 5'): "'good' has the wrong type",
+            good.replace('"node": "18"', '"nide": "18"', 1): "'node' is missing",
+            good[: good.index('"runs"')]
+            + '"runs": [7], "verdict": null}': "a run is not an object",
+        }
+        for text, message in damaged.items():
+            with open(path, "w") as handle:
+                handle.write(text)
+            for command in (["show", "flaky-lockfile"], ["list"]):
+                code, out, err = run_cli("experiment.py", "--store", store, *command)
+                assert (code, out) == (2, ""), message
+                assert err.startswith(f"error: {path} is not a usable journal: "), err
+                assert message in err, err
+
+
+def test_numbers_typed_into_a_journal_by_hand_are_read() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        state = fresh(store)
+        path = f"{store}/flaky-lockfile.json"
+        with open(path) as handle:
+            text = handle.read().replace('"repeats": 1,', "").replace('"node": "18"', '"node": 18')
+        with open(path, "w") as handle:
+            handle.write(text.replace('"results": []', '"results": [2.5]', 1))
+        loaded = load("flaky-lockfile", store)
+        assert loaded["repeats"] == 1
+        assert loaded["runs"][0]["results"] == ["2.5"]
+        assert loaded["runs"][1:] == state["runs"][1:]
+        assert "| 1 | ubuntu | 18 | warm | 2.5 |" in describe(loaded)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
