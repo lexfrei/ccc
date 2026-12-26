@@ -605,6 +605,15 @@ def test_a_column_named_twice_counts_once() -> None:
     )
 
 
+def test_the_journal_csv_needs_no_covariate_option() -> None:
+    sheet = "run,os,result_1,cov_region\n1,a,10,eu\n2,b,20,us\n"
+    code, out, _ = report_on(sheet)
+    assert code == 0
+    assert "Covariate `cov_region`" in out
+    with open(os.path.join(os.path.dirname(__file__), "..", "SKILL.md")) as handle:
+        assert "analyze.py results.csv --covariate region" not in handle.read()
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
