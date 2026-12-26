@@ -701,6 +701,42 @@ def test_an_array_large_enough_still_names_the_free_factors() -> None:
     assert "Too few runs" not in report
 
 
+def test_a_ratio_outside_its_domain_is_refused_with_advice() -> None:
+    negative = "gain,result\nlo,-100\nlo,-90\nhi,10\nhi,12\n"
+    for goal in ("minimize", "maximize"):
+        err = refusal(negative, "--goal", goal)
+        assert f"{goal} S/N is undefined for a negative outcome" in err
+        assert "shift the scale, or use --goal target=VALUE" in err
+    err = refusal("gain,result\nlo,0\nhi,10\n", "--goal", "maximize")
+    assert "maximize S/N is undefined for a zero outcome" in err
+    assert "shift the scale, or use --goal target=VALUE" in err
+
+
+def test_a_rounding_error_is_not_scored_as_a_ratio() -> None:
+    # By hand: equal repeats have variance 0, and 0.1 + 0.2 - 0.3 = 0. In binary the
+    # sums are off in the last digit, which made about 315 dB of the first two and -320 of
+    # the third.
+    cases = (
+        ([0.1, 0.1, 0.1], "zero variance"),
+        ([12.3, 12.3, 12.3], "zero variance"),
+        ([0.1, 0.2, -0.3], "mean is zero"),
+    )
+    for values, reason in cases:
+        try:
+            score = signal_to_noise(values, "target")
+        except ValueError as error:
+            assert reason in str(error)
+        else:
+            raise AssertionError(f"{values} scored {score}")
+
+
+def test_a_stable_negative_outcome_is_scored_by_the_target_ratio() -> None:
+    # Mean -100, variance ((-1)^2 + 1^2) / 1 = 2: 10 * log10(10000 / 2), as for +100.
+    expected = 10 * math.log10(5000)
+    assert math.isclose(signal_to_noise([-101.0, -99.0], "target"), expected)
+    assert math.isclose(signal_to_noise([99.0, 101.0], "target"), expected)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

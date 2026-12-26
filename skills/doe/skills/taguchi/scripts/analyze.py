@@ -252,13 +252,21 @@ def signal_to_noise(values: Sequence[float], goal: str) -> float:
     n = len(values)
     if any(v and not 1e-150 < abs(v) < 1e150 for v in values):
         raise ValueError("S/N squares the outcomes, and these are too large or small for that")
+    if goal in ("minimize", "maximize") and min(values) < 0:
+        raise ValueError(
+            f"{goal} S/N is undefined for a negative outcome, it squares the value and would "
+            "rank it backwards — shift the scale, or use --goal target=VALUE"
+        )
     if goal == "minimize":
         if not any(values):
             raise ValueError("minimize S/N is undefined for a run whose every outcome is zero")
         return -10 * math.log10(sum(v * v for v in values) / n) + 0.0  # no "-0.00"
     if goal == "maximize":
         if any(v == 0 for v in values):
-            raise ValueError("maximize S/N is undefined for a zero outcome")
+            raise ValueError(
+                "maximize S/N is undefined for a zero outcome, it averages 1/y² — shift the scale, "
+                "or use --goal target=VALUE"
+            )
         return -10 * math.log10(sum(1 / (v * v) for v in values) / n) + 0.0
     if goal == "target":
         if n < 2:
@@ -268,9 +276,9 @@ def signal_to_noise(values: Sequence[float], goal: str) -> float:
             )
         mean = sum(values) / n
         var = sum((v - mean) ** 2 for v in values) / (n - 1)
-        if var == 0:
+        if var == 0 or max(values) == min(values):
             raise ValueError("target S/N is undefined for zero variance in a run")
-        if mean * mean == 0:
+        if mean * mean == 0 or abs(mean) <= rounding(values):
             raise ValueError("target S/N is undefined for a run whose mean is zero")
         return 10 * math.log10(mean * mean / var)
     raise ValueError(f"unknown goal: {goal}")
