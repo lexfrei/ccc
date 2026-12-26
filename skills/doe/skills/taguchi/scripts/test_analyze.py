@@ -454,6 +454,14 @@ def test_empty_trailing_columns_are_not_a_factor() -> None:
     assert "Ranked by effect size: os." in out
 
 
+def test_only_the_documented_goals_are_accepted() -> None:
+    sheet = "os,y1,y2\na,1,2\nb,3,4\n"
+    for goal in ("targets=5", "targetfoo", "", "minimize=3"):
+        assert f"unknown goal: {goal}\n" in refusal(sheet, "--goal", goal)
+    for goal in ("target=nan", "target=inf", "target="):
+        assert f"pass --goal target=VALUE (got '{goal}')" in refusal(sheet, "--goal", goal)
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

@@ -670,15 +670,15 @@ def analyze(
 
 
 def parse_goal(text: str | None) -> Goal:
-    if text and text.startswith("target"):
-        _, _, value = text.partition("=")
+    name, _, value = (text or "").partition("=")
+    if name == "target":
         target = to_number(value)
-        if target is None:
+        if target is None or not math.isfinite(target):
             raise ValueError(
                 f"target mode steers onto a number — pass --goal target=VALUE (got {text!r})"
             )
         return Goal("target", target)
-    if text and text not in ("minimize", "maximize"):
+    if text is not None and text not in ("minimize", "maximize"):
         raise ValueError(f"unknown goal: {text}")
     return Goal(text, None)
 
