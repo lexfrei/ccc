@@ -31,7 +31,7 @@ Taguchi's signal-to-noise ratio folds "good on average" and "stable" into one nu
 
 ## Step 3 — main effects on S/N
 
-Exactly the taguchi skill's column-wise analysis, applied to S/N: for each knob, average the S/N over all rows at each level; the best level is the highest mean; Δ between best and worst level ranks how much each knob matters. Knobs with flat Δ are free — set them by cost or convenience.
+Exactly the taguchi skill's column-wise analysis, applied to S/N: for each knob, average the S/N over all rows at each level; the best level is the highest mean; Δ between best and worst level ranks how much each knob matters. Knobs with flat Δ are free — set them by cost or convenience. An L4 is too small for that verdict: its smallest possible p is 1/3, above the 0.2 cut-off, so the script says the knobs cannot be told apart instead of calling them free.
 
 Do not compute decibels by hand. The taguchi skill's `scripts/analyze.py` takes the goal and does the whole pass — per-row S/N, level means, ranking, the permutation p that says which Δ is noise, and the predicted optimum:
 

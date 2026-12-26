@@ -25,7 +25,7 @@ import locale
 import math
 import random
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Final, Literal, NamedTuple
@@ -339,6 +339,59 @@ def permutation_p(
     return (hits + 1) / (PERMUTATIONS + 1)
 
 
+def smallest_p(rows: Sequence[Row], factor: str) -> float:
+    """The lowest permutation p this column can reach, whatever the outcomes.
+
+    The largest delta puts the extreme outcomes on the two smallest levels.
+    Relabellings that only swap levels of equal size, or shuffle runs inside or
+    among the levels in between, give the same delta, so p cannot go below their
+    share of all n! / (n1! n2! ...) relabellings.
+    """
+    sizes = sorted(Counter(row[factor] for row in rows).values())
+    if len(sizes) < 2:
+        return 1.0
+    low, high, between = sizes[0], sizes[1], sizes[2:]
+    alike = sizes.count(high)
+    ties = alike * (alike - 1) if low == high else alike
+    return ties * _arrangements(between) / _arrangements(sizes)
+
+
+def _arrangements(sizes: Sequence[int]) -> int:
+    return math.factorial(sum(sizes)) // math.prod(math.factorial(size) for size in sizes)
+
+
+def flat_factors(rows: Sequence[Row], ranked: Sequence[Effect]) -> tuple[list[str], list[str]]:
+    """Factors shown to be free to set, and notes on those the runs cannot judge."""
+    flat: list[str] = []
+    single: list[str] = []
+    undecided: dict[str, float] = {}
+    for effect in ranked:
+        # At the cut-off itself the sampled p falls on either side of it by chance.
+        lowest = smallest_p(rows, effect.factor)
+        if len(effect.means) == 1:
+            single.append(effect.factor)
+        elif lowest >= FLAT_P:
+            undecided[effect.factor] = lowest
+        elif effect.p_value > FLAT_P:
+            flat.append(effect.factor)
+    notes: list[str] = []
+    if single:
+        notes.append(
+            f"Only one level was measured of {', '.join(single)}, so there is nothing to "
+            "compare it with: that is not a sign of being free to set."
+        )
+    if undecided:
+        notes.append(
+            f"Too few runs to tell a real effect from noise for {', '.join(undecided)}: in "
+            f"{len(rows)} runs the smallest p such a column can reach is "
+            f"{min(undecided.values()):.2f}, and it has to get below {FLAT_P}. None of them "
+            "is shown to be free to set or to matter. Use a larger array, or run the array "
+            "again and add those runs as further rows; more repeats of the same rows do not "
+            "lower that p."
+        )
+    return flat, notes
+
+
 def measure_effects(
     rows: Sequence[Row], factors: Sequence[str], scores: Sequence[float], tolerance: float
 ) -> list[Effect]:
@@ -415,7 +468,7 @@ def steer_to_target(
     grand = sum(run_means) / len(run_means)
     mean_effects = {f: level_means(rows, f, run_means) for f in factors}
     best_sn = {effect.factor: best_level(effect.means) for effect in ranked}
-    flat = [effect.factor for effect in ranked if effect.p_value > FLAT_P]
+    flat, notes = flat_factors(rows, ranked)
     flat.sort(key=lambda f: spread(mean_effects[f]), reverse=True)
 
     # Search the flat knobs exhaustively; an array holds few enough of them
@@ -443,7 +496,9 @@ def steer_to_target(
         "1. Stability: "
         + (assignment(stable, choice) if stable else "nothing — every factor is flat on S/N")
         + " — highest-S/N level of each.",
-        "2. Steering: "
+        "2. Steering: undecided — no knob is shown to be flat on S/N.\n"
+        if notes and not steering
+        else "2. Steering: "
         + (assignment(steering, choice) if steering else "no knob left")
         + f" — flat on S/N (p > {FLAT_P}), so these move the mean at no cost in "
         "stability; set to land on the target.\n",
@@ -453,7 +508,8 @@ def steer_to_target(
         f"(miss {_num(miss)}). It is usually not a row of the array — the array "
         "sampled, the analysis extrapolated.",
     ]
-    if not steering:
+    lines.extend(notes)
+    if not steering and not notes:
         lines.append(
             "Every factor moves S/N, so nothing steers the mean for free: the "
             "setting above is the stability optimum and the miss above is what "
@@ -621,7 +677,7 @@ def covariate_report(
     return lines
 
 
-def optimum_report(ranked: Sequence[Effect]) -> list[str]:
+def optimum_report(rows: Sequence[Row], ranked: Sequence[Effect]) -> list[str]:
     optimum = {effect.factor: best_level(effect.means) for effect in ranked}
     lines = [
         "Predicted optimum: "
@@ -629,7 +685,8 @@ def optimum_report(ranked: Sequence[Effect]) -> list[str]:
         + ". It is usually not a row of the array — the array sampled, the "
         "analysis extrapolated."
     ]
-    flat = [effect.factor for effect in ranked if effect.p_value > FLAT_P]
+    flat, notes = flat_factors(rows, ranked)
+    lines.extend(notes)
     if flat:
         lines.append(
             f"Indistinguishable from noise (p > {FLAT_P}), so free to set by "
@@ -704,7 +761,7 @@ def analyze(
         lines.extend(steer_to_target(rows, factors, ranked, per_run, target))
         lines.append(NEXT_CONFIRMATION)
     elif goal:
-        lines.extend(optimum_report(ranked))
+        lines.extend(optimum_report(rows, ranked))
         lines.append(NEXT_CONFIRMATION)
     else:
         lines.append(

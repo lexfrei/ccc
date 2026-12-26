@@ -6,7 +6,7 @@ import locale
 import math
 import os
 import tempfile
-from itertools import product
+from itertools import permutations, product
 from typing import Final
 from unittest import mock
 
@@ -20,7 +20,9 @@ from analyze import (
     read_outcomes,
     read_rows,
     signal_to_noise,
+    smallest_p,
 )
+from arrays import TABLES
 from run_cli import Result, run_cli
 
 L4: Final[list[Row]] = [
@@ -316,9 +318,6 @@ def test_cli_ranks_on_the_goal() -> None:
     assert code == 0
     assert "Noise floor: mean spread between repeats of the same run is 2." in out
     assert "Predicted optimum: os=a." in out
-    assert (
-        "Indistinguishable from noise (p > 0.2), so free to set by cost or convenience: os" in out
-    )
     code, out, _ = report_on(text, "--goal", "target=21")
     assert code == 0
     assert "Two-step answer for target=21" in out
@@ -612,6 +611,94 @@ def test_the_journal_csv_needs_no_covariate_option() -> None:
     assert "Covariate `cov_region`" in out
     with open(os.path.join(os.path.dirname(__file__), "..", "SKILL.md")) as handle:
         assert "analyze.py results.csv --covariate region" not in handle.read()
+
+
+def column(*sizes: int) -> list[Row]:
+    """A sheet of one factor whose levels hold that many runs each."""
+    return [{"k": f"level{i}"} for i, size in enumerate(sizes) for _ in range(size)]
+
+
+def test_smallest_p_counts_the_relabellings_that_tie_with_the_clearest_split() -> None:
+    # By hand: tying relabellings over n! / (n1! n2! ...).
+    for sizes, expected in (
+        ((2, 2), 2 / 6),
+        ((4, 4), 2 / 70),
+        ((3, 6), 1 / 84),
+        ((3, 3, 3), 6 / 1680),
+        ((1, 1, 2), 2 / 12),
+        ((1, 1, 1, 1), 24 / 24),
+        ((4,), 1.0),
+    ):
+        assert math.isclose(smallest_p(column(*sizes), "k"), expected), sizes
+
+
+def test_smallest_p_is_what_the_exact_test_reaches() -> None:
+    """Enumerates every relabelling of widely spaced outcomes instead of sampling them."""
+    for sizes in ((2, 2), (1, 3), (2, 3), (1, 1, 2), (2, 2, 2), (1, 2, 3), (1, 1, 1, 2)):
+        rows = column(*sizes)
+        outcomes = [float(3**i) for i in range(len(rows))]
+        deltas = []
+        for order in permutations(outcomes):
+            means = level_means(rows, "k", order).values()
+            deltas.append(max(means) - min(means))
+        clearest = max(deltas) * (1 - 1e-12)
+        share = sum(delta >= clearest for delta in deltas) / len(deltas)
+        assert math.isclose(smallest_p(rows, "k"), share), sizes
+
+
+def test_a_small_array_does_not_call_a_strong_factor_free() -> None:
+    text = "os,node,result\na,x,10\na,y,11\nb,x,90\nb,y,95\n"
+    code, out, _ = report_on(text, "--goal", "minimize")
+    assert code == 0
+    assert "Predicted optimum: os=a, node=x." in out
+    assert "Indistinguishable from noise" not in out
+    assert "Too few runs to tell a real effect from noise for os, node" in out
+    assert "in 4 runs the smallest p such a column can reach is 0.33" in out
+
+
+def test_a_small_array_has_no_steering_knob() -> None:
+    text = "os,node,y1,y2\na,x,10,12\na,y,11,13\nb,x,90,94\nb,y,95,97\n"
+    code, out, _ = report_on(text, "--goal", "target=50")
+    assert code == 0
+    assert "2. Steering: undecided" in out
+    assert "Too few runs to tell" in out
+    assert "Every factor moves S/N" not in out
+
+
+def test_a_factor_left_with_one_level_is_not_free_to_set() -> None:
+    """Every run at A=2 failed, so the survivors hold A=1 alone."""
+    rows = [
+        {
+            **{name: str(row[k]) for k, name in enumerate("abcd")},
+            "y1": "fail" if row[0] == 2 else f"{9 + i}",
+            "y2": f"{12 + i}",
+        }
+        for i, row in enumerate(TABLES["L8"])
+    ]
+    for goal, target in (("minimize", None), ("target", 11.0)):
+        report = analyze(rows, ["a", "b", "c", "d"], ["y1", "y2"], [], goal, target)
+        assert "Only one level was measured of a, so" in report
+        assert "Too few runs to tell a real effect from noise for " in report
+        assert "free to set by cost" not in report
+        assert "2. Steering: a" not in report
+
+
+def test_a_bound_on_the_cut_off_counts_as_too_small() -> None:
+    # A level with 1 of 5 runs: 1 of 5 relabellings is as clear, so p is 0.2 at best,
+    # and the sampled p of this clearest split came out as 0.202.
+    assert smallest_p(column(1, 4), "k") == 0.2
+    outcomes = ["1000", "1001", "10", "1002", "1003"]
+    rows = [{"k": "hi" if y == "10" else "lo", "result": y} for y in outcomes]
+    report = analyze(rows, ["k"], ["result"], [], "minimize", None)
+    assert "Too few runs to tell a real effect from noise for k" in report
+    assert "free to set by cost" not in report
+
+
+def test_an_array_large_enough_still_names_the_free_factors() -> None:
+    rows = [{**row, "result": "12"[row["a"] == "3"] + "0"} for row in L9_ROWS]
+    report = analyze(rows, ["a", "b"], ["result"], [], "minimize", None)
+    assert "free to set by cost or convenience: b." in report
+    assert "Too few runs" not in report
 
 
 if __name__ == "__main__":
