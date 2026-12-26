@@ -42,7 +42,7 @@ Smallest array that fits all factors:
 | ≤11 × 2-level | L12 | 12 | 2048 |
 | 1 × 2-level + ≤7 × 3-level | L18 | 18 | 4374 |
 
-Mixed 2- and 3-level factors: dummy treatment — a 2-level factor sits in a 3-level column with level 3 repeating level 1 (coverage holds, the repeated level just gets more runs). Its level means stay unbiased but rest on unequal run counts, so its Δ is noisier than the rest of the table — rank a dummy-treated factor against the others only when its effect clears the noise floor by a margin. Up to 4 factors total fit L9 this way at 9 runs; bigger mixes take L18. Extra columns beyond your factor count are simply left unassigned. Level counts that fit none of these shapes (a 4-level factor, uneven mixes) → the pairwise skill generates a covering array for arbitrary levels.
+Mixed 2- and 3-level factors: dummy treatment — a 2-level factor sits in a 3-level column with level 3 repeating level 1 (coverage holds, the repeated level just gets more runs). Its level means stay unbiased but rest on unequal run counts, so its Δ is noisier than the rest of the table — rank a dummy-treated factor against the others only when its effect clears the noise floor by a margin. Up to 4 factors total fit L9 this way at 9 runs; bigger mixes take L18. When the array has spare columns, `design.py` picks which ones to use: first the fewest groups where two factors settle the level of the third, then the lowest A3, a measure of how far two-factor interactions reach into main effects (generalized minimum aberration, Xu and Wu 2001). Complete confounding goes first because A3 alone would pick columns with more such groups than the leftmost ones have for 3 × 2-level + 5 × 3-level and for 2 × 2-level + 6 × 3-level; the price is that A3 of the former is 18.00 instead of the 17.88 of the leftmost columns. Level counts that fit none of these shapes (a 4-level factor, uneven mixes) → the pairwise skill generates a covering array for arbitrary levels.
 
 Do not assemble the sheet by hand. `scripts/design.py` picks the array, assigns the columns, applies the dummy treatment and prints the run sheet with concrete values:
 
@@ -50,6 +50,10 @@ Do not assemble the sheet by hand. `scripts/design.py` picks the array, assigns 
 python3 scripts/design.py "os=ubuntu,macos" "node=18,20" "lockfile=frozen,fresh"
 python3 scripts/design.py "gc=on,off" "pool=8,16,32" "batch=1,10,100" --json
 ```
+
+Under the sheet it says which effects cannot be told apart from an interaction of two other factors, names a larger array that separates them if there is one, and counts the partly confounded groups. `--json` has the former under `confounded`. Show the user this note before spending the first run. `experiment.py new` designs the same sheet but does not print the note.
+
+Up to version 2.4 the leftmost columns were used, so for 21 of the 41 factor mixes, four 2-level factors among them, the same command now prints a different sheet. An experiment that is already in the journal is analyzed by its own rows and can be finished as it is. Do not fill a new sheet with the results of an old one: its rows are different runs.
 
 ## The arrays
 
@@ -224,9 +228,10 @@ If either run contradicts the prediction, the effect is an interaction — go to
 
 ## Step 7 — when effects are muddy
 
-Orthogonal arrays confound interactions with main effects — that is the price of the run savings. When the signal is not clean, two exits:
+Orthogonal arrays confound interactions with main effects — that is the price of the run savings. When the signal is not clean, three exits:
 
 - Two factors stand out → run their full factorial (4 or 9 runs) with everything else fixed and read the interaction directly.
+- `design.py` named the suspect as confounded → this sheet has one number for its effect and for that interaction; design again on the larger array it suggests, or with one factor of the group fixed at its innocent level.
 - Several factors look muddy at once on L8 or L12 → fold the design over: rerun the same array with the two levels swapped everywhere and analyze all 16 or 24 runs together. Main effects come out clean of every two-factor interaction, for double the runs.
 
 If it is still muddy after that, the factor list is missing the real variable — go back to step 1 rather than adding runs.

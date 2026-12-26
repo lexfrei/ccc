@@ -340,6 +340,34 @@ def test_factors_named_like_outcomes_are_ranked_as_factors() -> None:
             assert f"every failure sits at **{hint}=10**" in out, hint
 
 
+def test_a_sheet_designed_before_the_columns_moved_is_analyzed_by_its_rows() -> None:
+    """Four 2-level factors in columns A to D, with the report version 2.4 gave for them."""
+    specs = ["os=ubuntu,macos", "node=18,20", "lockfile=frozen,fresh", "cache=warm,cold"]
+    rows = ["1111", "1112", "1221", "1222", "2121", "2122", "2211", "2212"]
+    outcomes = ["101", "113", "140", "152", "107", "122", "133", "160"]
+    with tempfile.TemporaryDirectory() as store:
+        state = create("old", specs, "", 1, None, store)
+        assert state["columns"] == {"os": "A", "node": "B", "lockfile": "D", "cache": "G"}
+        state["columns"] = {"os": "A", "node": "B", "lockfile": "C", "cache": "D"}
+        for run, row in enumerate(rows):
+            state["runs"][run]["values"] = {
+                name: levels[int(row[i]) - 1]
+                for i, (name, levels) in enumerate(state["factors"].items())
+            }
+            record(state, run + 1, [outcomes[run]], [])
+        save(state, store)
+        path = f"{store}/results.csv"
+        with open(path, "w") as handle:
+            handle.write(to_csv(load("old", store)))
+        code, out, err = run_cli("analyze.py", path)
+    assert (code, err) == (0, "")
+    assert "| os | ubuntu: 126.5 | macos: 130.5 | 4 | 0.814 |" in out
+    assert "| node | 18: 110.75 | 20: 146.25 | 35.5 | 0.029 |" in out
+    assert "| lockfile | frozen: 126.75 | fresh: 130.25 | 3.5 | 0.834 |" in out
+    assert "| cache | warm: 120.25 | cold: 136.75 | 16.5 | 0.322 |" in out
+    assert "Ranked by effect size: node, cache, os, lockfile." in out
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
