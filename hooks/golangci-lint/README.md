@@ -32,3 +32,13 @@ python3 hooks/golangci-lint/scripts/test_lint_go.py
 ```
 
 The tests need go 1.25 or newer and golangci-lint v2.
+
+## Type checks and linting
+
+The test file passes these commands, run from the plugin directory:
+
+```bash
+uvx mypy --strict scripts/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts
+uvx ruff format --isolated --line-length 100 --check scripts
+```
