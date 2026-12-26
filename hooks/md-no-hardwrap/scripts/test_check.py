@@ -193,6 +193,53 @@ def test_link_reference_definitions_pass() -> None:
     )
 
 
+def test_table_without_leading_pipes_passes() -> None:
+    assert_judged(
+        {
+            "rows": ("a | b\n--- | ---\n1 | 2\n3 | 4", []),
+            "alignment": ("a | b | c\n:-- | :-: | --:\n1 | 2 | 3\n4 | 5 | 6", []),
+            "trailing pipes": ("a | b |\n--- | --- |\n1 | 2 |\n3 | 4 |", []),
+            "leading pipe in the header": ("| a | b |\n--- | ---\n1 | 2\n3 | 4", []),
+            "leading pipe in the delimiter": ("a | b\n| --- | --- |\n1 | 2\n3 | 4", []),
+            "escaped pipe": ("a \\| b | c\\|\n--- | ---\n1 | 2\n3 | 4", []),
+            "under one line of text": ("text\na | b\n--- | ---\n1 | 2", []),
+            "under a paragraph": ("x\ny\na | b\n--- | ---\n1 | 2", ["1-2: x | y"]),
+            "text below": ("a | b\n--- | ---\n1 | 2\none\ntwo", ["4-5: one | two"]),
+            "text after a blank": (
+                "a | b\n--- | ---\n1 | 2\n\nc | d\ne | f",
+                ["5-6: c | d | e | f"],
+            ),
+            "text after a heading": (
+                "a | b\n--- | ---\n1 | 2\n# T\nc | d\ne | f",
+                ["5-6: c | d | e | f"],
+            ),
+            "mixed rows": ("a | b\n--- | ---\n| 1 | 2 |\n3 | 4\n5 | 6", []),
+            "cell counts differ": (
+                "a | b\n--- | --- | ---\n1 | 2",
+                ["1-3: a | b | --- | --- | --- | 1 | 2"],
+            ),
+            "delimiter three columns deep": ("a | b\n   --- | ---\n1 | 2", []),
+            "delimiter four columns deep": (
+                "a | b\n    --- | ---",
+                ["1-2: a | b | --- | ---"],
+            ),
+            "header four columns deep": (
+                "a\n    b | c\n--- | ---",
+                ["1-3: a | b | c | --- | ---"],
+            ),
+            "header after a number that starts no item": (
+                "a\n2. | b | c |\n--- | ---\n1)",
+                ["3-4: --- | --- | 1)"],
+            ),
+            "header without cells": ("- |\n  --- |\n  a", ["2-3: --- | | a"]),
+            "item instead of a delimiter": ("a | b\n- | -\n\n  c\n  d", ["4-5: c | d"]),
+            "header of dashes": ("--- | ---\n--- | ---\n1 | 2", []),
+            "no delimiter row": ("a | b\n1 | 2", ["1-2: a | b | 1 | 2"]),
+            "header without pipes": ("a\n--- | ---", ["1-2: a | --- | ---"]),
+        }
+    )
+
+
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:
     result = call("Edit", {"file_path": "/r/a.md", "new_string": "cd /srv\nmake"})
     assert result == blocked("lines 1-2: cd /srv | make")

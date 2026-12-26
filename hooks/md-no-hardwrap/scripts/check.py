@@ -42,7 +42,7 @@ Lines that are NOT prose-paragraph and therefore don't count toward the
     * indented code blocks (>=4 spaces at start when not inside a list/admonition)
     * headings (^#+ )
     * list items (^[-*+], ^\\d+\\. or ^\\d+\\) -- one bullet per line is fine)
-    * tables (lines starting with `|` or hr-style separators)
+    * tables (lines starting with `|`, or any rows under a header and a delimiter row)
     * blockquotes (^> )
     * admonition openers (^!!! or ^??? -- MkDocs Material syntax)
     * horizontal rules (---, ***, ___ on a line)
@@ -90,6 +90,8 @@ _RE_ORDERED_LIST: Final[re.Pattern[str]] = re.compile(r"^\s*\d+\.\s")
 _RE_ORDERED_PAREN: Final[re.Pattern[str]] = re.compile(r"^ {0,3}([0-9]{1,9})\)[ \t\r]")
 _RE_BLOCKQUOTE: Final[re.Pattern[str]] = re.compile(r"^\s*>")
 _RE_TABLE_ROW: Final[re.Pattern[str]] = re.compile(r"^\s*\|")
+_RE_CELL_SEPARATOR: Final[re.Pattern[str]] = re.compile(r"(?<!\\)\|")
+_RE_DELIMITER_CELL: Final[re.Pattern[str]] = re.compile(r"^:?-+:?$")
 # Setext underlines: ===== or ----- (treat as non-paragraph so the preceding
 # title line still gets paired with its underline without triggering)
 _RE_SETEXT_UNDERLINE: Final[re.Pattern[str]] = re.compile(r"^\s*(=+|-+)\s*$")
@@ -158,6 +160,41 @@ def classify_non_paragraph(line: str) -> bool:
     return bool(_RE_HR.match(line))
 
 
+def is_link_definition(line: str) -> bool:
+    match = _RE_LINK_DEFINITION.match(line)
+    if match is None:
+        return False
+    # A destination without angle brackets needs balanced parentheses.
+    depth = 0
+    for char in _RE_ESCAPED.sub("", match["bare"] or ""):
+        depth += {"(": 1, ")": -1}.get(char, 0)
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+def table_cells(row: str) -> list[str]:
+    row = row.strip(" \t\r").removeprefix("|")
+    if row.endswith("|") and not row.endswith("\\|"):
+        row = row[:-1]
+    return [cell.strip(" \t") for cell in _RE_CELL_SEPARATOR.split(row)]
+
+
+def is_delimiter_row(line: str) -> bool:
+    if "|" not in line:
+        return False
+    return all(_RE_DELIMITER_CELL.match(cell) for cell in table_cells(line))
+
+
+def opens_table(header: str, delimiter: str) -> bool:
+    """Return True iff the two lines are a table header and its delimiter row."""
+    if any(row.startswith(("    ", "\t")) for row in (header, delimiter)):
+        return False
+    if not is_delimiter_row(delimiter) or header.strip() == "|":
+        return False
+    return len(table_cells(header)) == len(table_cells(delimiter))
+
+
 def front_matter_length(lines: list[str]) -> int:
     """Return how many leading lines are front matter: 0 unless a closing delimiter is found.
 
@@ -174,19 +211,6 @@ def front_matter_length(lines: list[str]) -> int:
     return 0
 
 
-def is_link_definition(line: str) -> bool:
-    match = _RE_LINK_DEFINITION.match(line)
-    if match is None:
-        return False
-    # A destination without angle brackets needs balanced parentheses.
-    depth = 0
-    for char in _RE_ESCAPED.sub("", match["bare"] or ""):
-        depth += {"(": 1, ")": -1}.get(char, 0)
-        if depth < 0:
-            return False
-    return depth == 0
-
-
 def find_violations(content: str) -> list[Violation]:
     """Scan content; return list of multi-line prose paragraphs (1-based line numbers)."""
     violations: list[Violation] = []
@@ -196,12 +220,13 @@ def find_violations(content: str) -> list[Violation]:
     in_fence = False
     fence_marker = ""  # "```" or "~~~"
     in_html_comment = False
+    in_table = False
 
     para_start: int | None = None
     para_lines: list[str] = []
 
     def close_paragraph(end_line_inclusive: int) -> None:
-        nonlocal para_start, para_lines
+        nonlocal para_start, para_lines, in_table
         # Exempt paragraphs whose every line is a badge / image row -- the
         # canonical README shields stack is one-per-line by convention,
         # not a hardwrap. A mixed paragraph (some badges, some prose) is
@@ -220,6 +245,7 @@ def find_violations(content: str) -> list[Violation]:
             )
         para_start = None
         para_lines = []
+        in_table = False
 
     body_start = front_matter_length(lines)
     for idx, raw in enumerate(lines[body_start:], start=body_start + 1):
@@ -264,6 +290,18 @@ def find_violations(content: str) -> list[Violation]:
             close_paragraph(idx - 1)
             continue
 
+        # The header is the last line of the paragraph above, or a row that
+        # starts with `|` and so never became part of one.
+        header = lines[idx - 2] if idx > body_start + 1 else ""
+        if (para_lines or _RE_TABLE_ROW.match(header)) and opens_table(header, raw):
+            if para_lines:
+                para_lines.pop()
+            close_paragraph(idx - 2)
+            in_table = True
+            continue
+        if in_table and _RE_TABLE_ROW.match(raw):
+            continue
+
         if classify_non_paragraph(raw):
             close_paragraph(idx - 1)
             continue
@@ -278,6 +316,12 @@ def find_violations(content: str) -> list[Violation]:
         # A definition cannot interrupt a paragraph; there it is prose.
         if para_start is None and is_link_definition(raw):
             continue
+
+        # GitHub takes any line up to a blank one for a row. Without a `|` it is
+        # more likely prose that lacks the blank line, so judge it.
+        if in_table and "|" in raw:
+            continue
+        in_table = False
 
         # Prose line
         if para_start is None:
