@@ -326,30 +326,10 @@ class ChecksRead(TypedDict):
     object: PinnedCommit
 
 
-class SearchItem(TypedDict):
-    number: int
-    repository_url: str
-
-
-class _SearchPageCore(TypedDict):
+class SearchPage(TypedDict):
     total_count: int
-    items: list[SearchItem]
-
-
-class SearchPage(_SearchPageCore, total=False):
-    incomplete_results: bool | None
-
-
-class CurrentRepository(TypedDict):
-    nameWithOwner: str | None
-
-
-class RestError(TypedDict, total=False):
-    message: str | None
-
-
-class RestErrors(TypedDict, total=False):
-    errors: list[RestError] | None
+    incomplete_results: bool
+    prs: list[tuple[str, int]]
 
 
 @final
@@ -408,9 +388,55 @@ class Arguments(argparse.Namespace):
     format: Literal["markdown", "json"]
 
 
+Kind = TypeVar("Kind")
 Shape = TypeVar("Shape")
 Given = TypeVar("Given")
 Connection = TypeVar("Connection", ReviewRequests, ReviewThreads, Reviews, IssueComments, Checks)
+
+
+class BrokenResponse(ValueError):
+    """What gh printed does not have the shape the script asked for."""
+
+
+class Json:
+    """A value from gh and the path to it. Reading it as a type checks that type."""
+
+    def __init__(self, value: object, path: str = "") -> None:
+        self._value = value
+        self._path = path
+
+    def broken(self, expected: str) -> BrokenResponse:
+        found = "null or missing" if self._value is None else json.dumps(self._value)[:40]
+        field = f"{self._path} is " if self._path else ""
+        return BrokenResponse(f"bad answer from gh: {field}{found}, not {expected}")
+
+    def _read(self, kind: type[Kind], expected: str) -> Kind:
+        # bool is a subclass of int, and JSON keeps the two apart
+        if isinstance(self._value, kind) and (kind is bool or not isinstance(self._value, bool)):
+            return self._value
+        raise self.broken(expected)
+
+    def __getitem__(self, key: str) -> Json:
+        """The value under `key`; a missing key reads as null."""
+        path = f"{self._path}.{key}" if self._path else key
+        return Json(self._read(dict, "an object").get(key), path)
+
+    def text(self) -> str:
+        return self._read(str, "text")
+
+    def number(self) -> int:
+        return self._read(int, "a whole number")
+
+    def flag(self) -> bool:
+        return self._read(bool, "true or false")
+
+    def items(self) -> list[Json]:
+        values = self._read(list, "a list")
+        return [Json(value, f"{self._path}[{i}]") for i, value in enumerate(values)]
+
+    def maybe(self, read: Callable[[Json], Shape]) -> Shape | None:
+        """`read` of this value, or None for a null."""
+        return None if self._value is None else read(self)
 
 
 def _decode(text: str, shape: type[Shape], *path: str) -> Shape:
@@ -433,6 +459,26 @@ def _given(value: Given | None, error: Exception) -> Given:
 
 def _no_attribute(name: str) -> AttributeError:
     return AttributeError(f"'NoneType' object has no attribute '{name}'")
+
+
+def _answer(text: str) -> Json:
+    return Json(json.loads(text))
+
+
+def _found_pr(item: Json) -> tuple[str, int]:
+    url = item["repository_url"]
+    _, found, repo = url.text().partition("/repos/")
+    if not found:
+        raise url.broken("the address of a repository")
+    return repo, item["number"].number()
+
+
+def _search_page(page: Json) -> SearchPage:
+    return {
+        "total_count": page["total_count"].number(),
+        "incomplete_results": page["incomplete_results"].maybe(Json.flag) or False,
+        "prs": [_found_pr(item) for item in page["items"].items()],
+    }
 
 
 def _page(name: str, fields: str, after: bool = False) -> str:
@@ -752,10 +798,9 @@ def gh(*args: str) -> str:
         sys.exit(f"pr_status.py: error: cannot run gh, the GitHub CLI: {e}")
     if r.returncode != 0:
         detail = r.stderr.strip() or f"gh {' '.join(args)} failed"
-        with contextlib.suppress(ValueError, KeyError, TypeError):
+        with contextlib.suppress(ValueError):
             # a REST error keeps its reason in the JSON body, not on stderr
-            errors = _decode(r.stdout, RestErrors)["errors"] or []
-            reasons = [_given(e["message"], TypeError("null message")) for e in errors]
+            reasons = [e["message"].text() for e in _answer(r.stdout)["errors"].items()]
             detail += "".join(f": {reason}" for reason in reasons if reason not in detail)
         raise RuntimeError(detail)
     return r.stdout
@@ -785,24 +830,21 @@ def search_page(q: str, page: int) -> SearchPage:
     waits = [60, 60]
     while True:
         try:
-            return _decode(
-                gh(
-                    "api",
-                    "--method",
-                    "GET",
-                    "search/issues",
-                    "--raw-field",
-                    f"q={q}",
-                    "--raw-field",
-                    "advanced_search=true",
-                    "--raw-field",
-                    "sort=created",
-                    "--raw-field",
-                    f"per_page={PAGE_SIZE}",
-                    "--raw-field",
-                    f"page={page}",
-                ),
-                SearchPage,
+            answer = gh(
+                "api",
+                "--method",
+                "GET",
+                "search/issues",
+                "--raw-field",
+                f"q={q}",
+                "--raw-field",
+                "advanced_search=true",
+                "--raw-field",
+                "sort=created",
+                "--raw-field",
+                f"per_page={PAGE_SIZE}",
+                "--raw-field",
+                f"page={page}",
             )
         except RuntimeError as e:
             if not waits or "rate limit" not in str(e).lower():
@@ -813,6 +855,8 @@ def search_page(q: str, page: int) -> SearchPage:
                 file=sys.stderr,
             )
             time.sleep(wait)
+        else:
+            return _search_page(_answer(answer))
 
 
 def discover(scopes: list[str], query: str, drafts: bool) -> list[tuple[str, int]]:
@@ -826,26 +870,26 @@ def discover(scopes: list[str], query: str, drafts: bool) -> list[tuple[str, int
         # gh pr list rank them
         terms = [grouped(query), scope, "is:pr is:open", "" if drafts else "draft:false"]
         q = " ".join(filter(None, terms))
-        items: list[SearchItem] = []
-        incomplete: bool | None = False
+        prs: list[tuple[str, int]] = []
+        incomplete = False
         while True:
-            page = search_page(q, len(items) // PAGE_SIZE + 1)
-            items += page["items"]
-            incomplete = incomplete or page.get("incomplete_results")
-            if len(page["items"]) < PAGE_SIZE or len(items) >= DISCOVERY_LIMIT:
+            page = search_page(q, len(prs) // PAGE_SIZE + 1)
+            prs += page["prs"]
+            incomplete = incomplete or page["incomplete_results"]
+            if len(page["prs"]) < PAGE_SIZE or len(prs) >= DISCOVERY_LIMIT:
                 break
         if incomplete:
             print(
                 f"warning: the search for {scope} timed out; GitHub returned only part of it",
                 file=sys.stderr,
             )
-        if page["total_count"] > len(items):
+        if page["total_count"] > len(prs):
             print(
                 f"warning: {page['total_count']} open PRs match {scope};"
-                f" only the newest {len(items)} are listed",
+                f" only the newest {len(prs)} are listed",
                 file=sys.stderr,
             )
-        found += [(i["repository_url"].split("/repos/", 1)[1], i["number"]) for i in items]
+        found += prs
     return found
 
 
@@ -1120,9 +1164,9 @@ def main() -> int:
             targets += discover(scopes, query(), a.include_drafts)
         if not (a.prs or a.repo or a.org):
             view = gh("repo", "view", "--json", "nameWithOwner")
-            repo = _decode(view, CurrentRepository)["nameWithOwner"]
+            repo = _answer(view)["nameWithOwner"].text()
             targets = discover([f"repo:{repo}"], query(), a.include_drafts)
-    except (RuntimeError, ValueError, KeyError) as e:
+    except (RuntimeError, ValueError) as e:
         ap.exit(1, f"{ap.prog}: error: {e}\n")
     # GitHub names are case-insensitive; search returns the canonical case, --repo and --exclude
     # what was typed

@@ -13,6 +13,7 @@ import sys
 import time
 import unittest
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from typing import ClassVar
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(__file__))
@@ -1597,6 +1598,61 @@ class Script(unittest.TestCase):
         ):
             runpy.run_path(pr_status.__file__, run_name="__main__")
         self.assertEqual((exit_.exception.code, out.getvalue()), (0, "[]\n"))
+
+
+class BrokenDiscovery(unittest.TestCase):
+    PAGE: ClassVar[dict[str, object]] = {
+        "total_count": 1,
+        "incomplete_results": False,
+        "items": [{"number": 1, "repository_url": "https://api.github.com/repos/o/r"}],
+    }
+
+    def failure(self, answer: object, *argv: str) -> str:
+        """The message on stderr when gh answers every call with `answer`."""
+        with (
+            mock.patch.object(pr_status, "gh", return_value=json.dumps(answer)),
+            mock.patch.object(sys, "argv", ["pr_status.py", *argv]),
+            mock.patch.object(sys, "stderr", io.StringIO()) as err,
+            self.assertRaises(SystemExit) as exit_,
+        ):
+            pr_status.main()
+        self.assertEqual(exit_.exception.code, 1)
+        return err.getvalue()
+
+    def test_a_search_page_of_the_wrong_shape_is_an_error_exit_that_names_the_field(self) -> None:
+        item = {"number": 1, "repository_url": "https://api.github.com/repos/o/r"}
+        broken: list[tuple[object, str]] = [
+            (None, "null or missing, not an object"),
+            ([], "[], not an object"),
+            ({**self.PAGE, "items": None}, "items is null or missing, not a list"),
+            ({**self.PAGE, "total_count": None}, "total_count is null or missing, not a whole"),
+            ({**self.PAGE, "total_count": True}, "total_count is true, not a whole number"),
+            ({**self.PAGE, "incomplete_results": 1}, "incomplete_results is 1, not true or false"),
+            ({**self.PAGE, "items": [item, None]}, "items[1] is null or missing, not an object"),
+            (
+                {**self.PAGE, "items": [{"number": 1}]},
+                "items[0].repository_url is null or missing, not text",
+            ),
+            (
+                {**self.PAGE, "items": [{**item, "repository_url": "https://example.com"}]},
+                'items[0].repository_url is "https://example.com", not the address of a repo',
+            ),
+            (
+                {**self.PAGE, "items": [{**item, "number": "1"}]},
+                'items[0].number is "1", not a whole number',
+            ),
+        ]
+        for page, reason in broken:
+            with self.subTest(reason):
+                self.assertIn(
+                    f"error: bad answer from gh: {reason}",
+                    self.failure(page, "--repo", "o/r"),
+                )
+
+    def test_a_current_repository_without_a_name_is_an_error_exit(self) -> None:
+        self.assertIn(
+            "nameWithOwner is null or missing, not text", self.failure({"nameWithOwner": None})
+        )
 
 
 def head_of(*numbers: int, elsewhere: Iterable[int] = ()) -> object:
