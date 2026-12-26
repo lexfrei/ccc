@@ -163,6 +163,12 @@ def pending(
     return experiment.outstanding(state, repeats)
 
 
+def _shortest(value: float) -> str:
+    """The shortest spelling that reads back as the same number."""
+    short = f"{value:g}"
+    return short if float(short) == value else repr(value).removesuffix(".0")
+
+
 def measure(opts: Arguments, command: str, label: str, log_path: str) -> str:
     """Execute one run and reduce it to the outcome the journal keeps."""
     code, output = execute(command, opts.shell, opts.timeout, log_path)
@@ -173,7 +179,7 @@ def measure(opts: Arguments, command: str, label: str, log_path: str) -> str:
         return "pass" if code == 0 else "fail"
     value = extract(opts.metric, output)
     if value is not None:
-        return f"{value:g}"
+        return _shortest(value)
     if opts.metric_missing == "error":
         raise ValueError(
             f"{label}: --metric matched nothing in the output — see "

@@ -402,6 +402,33 @@ def test_a_capture_that_measures_nothing_is_refused() -> None:
         raise AssertionError(f"read a measurement out of {text}")
 
 
+def test_repeats_that_differ_in_the_seventh_digit_stay_apart() -> None:
+    # 1234569 - 1234567 = 2; with six digits both were 1.23457e+06 and differed by 0.
+    recorded = []
+    for printed in ("1234567", "1234569"):
+        with tempfile.TemporaryDirectory() as store:
+            opened(store)
+            argv = ["flaky-lockfile", "--cmd", f"echo rss={printed}", "--metric", r"rss=(\S+)"]
+            runner.main([*argv, "--store", store, "--only", "1"])
+            recorded.append(float(results(store)[0][0]))
+    assert recorded[1] - recorded[0] == 2
+
+
+def test_a_measurement_is_recorded_without_rounding() -> None:
+    # %g keeps six digits: 134217728 bytes became 1.34218e+08.
+    for printed, recorded in (
+        ("134217728", "134217728"),
+        ("1234.5678", "1234.5678"),
+        ("18.50", "18.5"),
+        ("18", "18"),
+    ):
+        with tempfile.TemporaryDirectory() as store:
+            opened(store)
+            argv = ["flaky-lockfile", "--cmd", f"echo rss={printed}", "--metric", r"rss=(\S+)"]
+            runner.main([*argv, "--store", store])
+            assert results(store) == [[recorded]] * 4
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
