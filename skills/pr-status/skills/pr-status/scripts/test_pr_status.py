@@ -20,22 +20,29 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(__file__))
 
 import pr_status
-from pr_status import ErrorRow, PullRequest, Summary
+from pr_status import ErrorRow, Summary
+
+Raw = dict[str, object]
 
 NOW: datetime.datetime = datetime.datetime.fromisoformat("2026-12-15T12:00:00+00:00")
 HEAD: str = "a" * 40
 
 
-def user(login: str) -> pr_status.Actor:
+def user(login: str) -> Raw:
     return {"login": login, "__typename": "User"}
 
 
-def bot(login: str) -> pr_status.Actor:
+def bot(login: str) -> Raw:
     return {"login": login, "__typename": "Bot"}
 
 
-def node(**over: object) -> PullRequest:
-    base: dict[str, object] = {
+def connection(nodes: object, cursor: str | None = None) -> Raw:
+    return {"pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}, "nodes": nodes}
+
+
+def node(**over: object) -> Raw:
+    """A PR as gh prints it; a connection given without `pageInfo` is a single page."""
+    base: Raw = {
         "number": 7,
         "title": "fix(x): y",
         "url": "https://github.com/o/r/pull/7",
@@ -49,6 +56,9 @@ def node(**over: object) -> PullRequest:
         "reviewDecision": "REVIEW_REQUIRED",
         "author": user("me"),
         "repository": {"defaultBranchRef": {"name": "main"}},
+        "baseRef": None,
+        "stack": None,
+        "stackEntry": None,
         "reviewRequests": {"nodes": []},
         "reviewThreads": {"nodes": []},
         "reviews": {"nodes": []},
@@ -56,16 +66,27 @@ def node(**over: object) -> PullRequest:
         "commits": {"nodes": [{"commit": {"statusCheckRollup": None}}]},
     }
     base.update(over)
-    return pr_status._decode(json.dumps(base), PullRequest)
+    for name in pr_status.PR_CONNECTIONS:
+        given = base[name]
+        if isinstance(given, dict):
+            base[name] = {**connection([]), **given}
+    return base
 
 
-def thread(author: pr_status.Actor, at: str, resolved: bool = False) -> pr_status.ReviewThread:
+def summarize(raw: Raw, now: datetime.datetime = NOW) -> Summary:
+    """The row of a PR read in one call."""
+
+    def no_page(name: str, after: str) -> pr_status.Json:
+        raise AssertionError(f"another page of {name} was asked for")
+
+    return pr_status.summarize(pr_status._pull_request(pr_status.Json(raw), no_page), now)
+
+
+def thread(author: Raw, at: str, resolved: bool = False) -> Raw:
     return {"isResolved": resolved, "comments": {"nodes": [{"author": author, "createdAt": at}]}}
 
 
-def review(
-    author: pr_status.Actor, state: str, at: str, body: str = "", commit: str = HEAD
-) -> pr_status.Review:
+def review(author: Raw, state: str, at: str, body: str = "", commit: str = HEAD) -> Raw:
     return {
         "author": author,
         "state": state,
@@ -75,12 +96,13 @@ def review(
     }
 
 
-def comment(author: pr_status.Actor, at: str, body: str = "x") -> pr_status.IssueComment:
+def comment(author: Raw, at: str, body: str = "x") -> Raw:
     return {"author": author, "createdAt": at, "body": body}
 
 
-def checks(*contexts: pr_status.CheckRun | pr_status.StatusContext) -> object:
-    return {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": list(contexts)}}}}]}
+def checks(*contexts: object) -> Raw:
+    rollup = {"contexts": connection(list(contexts))}
+    return {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
 
 
 def run(
@@ -90,7 +112,7 @@ def run(
     started: str = "2026-12-10T00:00:00Z",
     event: str = "pull_request",
     workflow: str = "ci",
-) -> pr_status.CheckRun:
+) -> Raw:
     return {
         "__typename": "CheckRun",
         "name": name,
@@ -101,15 +123,13 @@ def run(
     }
 
 
-def status(
-    context: str, state: str, created: str = "2026-12-10T00:00:00Z"
-) -> pr_status.StatusContext:
+def status(context: str, state: str, created: str = "2026-12-10T00:00:00Z") -> Raw:
     return {"__typename": "StatusContext", "context": context, "state": state, "createdAt": created}
 
 
 class Threads(unittest.TestCase):
     def test_counts_only_unresolved_threads_where_someone_else_spoke_last(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviewThreads={
                     "nodes": [
@@ -126,7 +146,7 @@ class Threads(unittest.TestCase):
 
 class ReviewBodies(unittest.TestCase):
     def test_bot_review_with_findings_after_my_last_word_is_unanswered(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={"nodes": [comment(user("me"), "2026-12-09T00:00:00Z")]},
                 reviews={
@@ -150,7 +170,7 @@ class ReviewBodies(unittest.TestCase):
             '<li><a href="https://github.com/o/r/pull/7#discussion_r1">Fix A</a></li>\n'
             '<li><a href="https://github.com/o/r/pull/7#discussion_r2">Fix B</a></li>\n</ol>'
         )
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [review(bot("rabbit"), "COMMENTED", "2026-12-10T00:00:00Z", body=body)]
@@ -167,7 +187,7 @@ class ReviewBodies(unittest.TestCase):
             "prefixes.</strong></div><div>fixtures.yaml</div></li>\n"
             '<li><a href="https://github.com/o/r/pull/7#discussion_r2">Fix B</a></li>\n</ol>'
         )
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [review(bot("rabbit"), "COMMENTED", "2026-12-10T00:00:00Z", body=body)]
@@ -276,7 +296,7 @@ class ReviewBodies(unittest.TestCase):
             "<summary>Nitpick comments (1)</summary><ol>\n"
             "<li><div><strong>Extend coverage.</strong></div><div>app.zig</div></li>\n</ol>"
         )
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [review(bot("rabbit"), "COMMENTED", "2026-12-10T00:00:00Z", body=body)]
@@ -376,7 +396,7 @@ class ReviewBodies(unittest.TestCase):
         self.assertEqual(pr_status.body_findings(body), 1)
 
     def test_my_review_is_my_last_word_too(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [
@@ -395,7 +415,7 @@ class ReviewBodies(unittest.TestCase):
         self.assertEqual(s["bot_findings"], 0)
 
     def test_human_review_bodies_before_my_last_word_are_answered(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={"nodes": [comment(user("me"), "2026-12-11T00:00:00Z")]},
                 reviews={
@@ -409,7 +429,7 @@ class ReviewBodies(unittest.TestCase):
         self.assertEqual(s["human_review_bodies"], 0)
 
     def test_bot_review_before_my_last_word_is_answered(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={"nodes": [comment(user("me"), "2026-12-11T00:00:00Z")]},
                 reviews={
@@ -428,7 +448,7 @@ class ReviewBodies(unittest.TestCase):
         self.assertEqual(s["bot_findings"], 0)
 
     def test_standing_changes_request_is_listed_even_after_a_reply(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={"nodes": [comment(user("me"), "2026-12-12T00:00:00Z")]},
                 reviews={
@@ -444,11 +464,11 @@ class ReviewBodies(unittest.TestCase):
             review(user(login), "CHANGES_REQUESTED", f"2026-12-10T0{i}:00:00Z")
             for i, login in enumerate(["c", "a", "b"])
         ]
-        s = pr_status.summarize(node(reviews={"nodes": nodes}), NOW)
+        s = summarize(node(reviews={"nodes": nodes}), NOW)
         self.assertEqual(s["changes_requested"], ["a", "b", "c"])
 
     def test_review_bodies_count_only_plain_comment_reviews(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [
@@ -463,7 +483,7 @@ class ReviewBodies(unittest.TestCase):
         self.assertEqual(s["human_review_bodies"], 1)
 
     def test_changes_request_superseded_by_approval_is_not_listed(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [
@@ -485,7 +505,7 @@ class Overflow(unittest.TestCase):
     )
 
     def test_findings_in_an_overflow_comment_after_my_last_word_are_unanswered(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -499,7 +519,7 @@ class Overflow(unittest.TestCase):
         self.assertEqual(s["bot_findings"], 2)
 
     def test_an_overflow_comment_before_my_last_word_is_answered(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -513,7 +533,7 @@ class Overflow(unittest.TestCase):
         self.assertEqual(s["bot_findings"], 0)
 
     def test_a_human_quoting_an_overflow_comment_adds_no_findings(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -526,7 +546,7 @@ class Overflow(unittest.TestCase):
         self.assertEqual(s["bot_findings"], 0)
 
     def test_other_bot_comments_carry_no_findings(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -545,7 +565,7 @@ class Overflow(unittest.TestCase):
 
 class Comments(unittest.TestCase):
     def test_human_comments_before_my_last_word_are_answered(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -564,11 +584,11 @@ class Comments(unittest.TestCase):
             comment(user("rev"), "2026-12-09T00:00:00Z"),
             comment(user("me"), "2026-12-10T00:00:00Z"),
         ]
-        s = pr_status.summarize(node(comments={"nodes": nodes}), NOW)
+        s = summarize(node(comments={"nodes": nodes}), NOW)
         self.assertEqual(s["open_comments"], 0)
 
     def test_human_comment_after_my_last_word_is_unanswered_bot_comment_is_not(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -590,7 +610,7 @@ class Comments(unittest.TestCase):
     )
 
     def test_paused_bot_reviews_are_noted(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -603,7 +623,7 @@ class Comments(unittest.TestCase):
         self.assertTrue(s["bot_paused"])
 
     def test_a_later_resume_command_clears_the_pause(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -617,8 +637,8 @@ class Comments(unittest.TestCase):
         self.assertFalse(s["bot_paused"])
 
     def test_only_the_bot_pauses_reviews(self) -> None:
-        self.assertFalse(pr_status.summarize(node(), NOW)["bot_paused"])
-        s = pr_status.summarize(
+        self.assertFalse(summarize(node(), NOW)["bot_paused"])
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -635,7 +655,7 @@ class Comments(unittest.TestCase):
         self.assertFalse(s["bot_paused"])
 
     def test_a_pause_after_the_last_resume_still_counts(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 comments={
                     "nodes": [
@@ -651,7 +671,7 @@ class Comments(unittest.TestCase):
 
 class Waiting(unittest.TestCase):
     def test_waiting_counts_from_the_last_human_review(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [
@@ -665,7 +685,7 @@ class Waiting(unittest.TestCase):
         self.assertEqual((s["waiting_days"], s["waiting_since"]), (5, "review"))
 
     def test_my_own_review_does_not_end_the_wait(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [review(user("me"), "COMMENTED", "2026-12-14T00:00:00Z", body="x")]
@@ -676,13 +696,13 @@ class Waiting(unittest.TestCase):
         self.assertEqual((s["waiting_days"], s["waiting_since"]), (14, "opened"))
 
     def test_without_a_human_review_waiting_counts_from_the_opening(self) -> None:
-        s = pr_status.summarize(node(), NOW)
+        s = summarize(node(), NOW)
         self.assertEqual((s["waiting_days"], s["waiting_since"]), (14, "opened"))
 
 
 class Approval(unittest.TestCase):
     def test_approval_on_an_older_commit_is_stale(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviewDecision="APPROVED",
                 reviews={
@@ -696,7 +716,7 @@ class Approval(unittest.TestCase):
         self.assertEqual(s["approval"], "stale")
 
     def test_an_approval_withdrawn_by_a_later_change_request_does_not_count(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviewDecision="CHANGES_REQUESTED",
                 reviews={
@@ -712,13 +732,13 @@ class Approval(unittest.TestCase):
         self.assertEqual(s["approval"], "stale")
 
     def test_a_dismissed_approval_is_no_approval(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(reviews={"nodes": [review(user("rev"), "DISMISSED", "2026-12-10T00:00:00Z")]}), NOW
         )
         self.assertIsNone(s["approval"])
 
     def test_a_decision_carried_by_a_bot_approval_is_not_called_stale(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviewDecision="APPROVED",
                 reviews={
@@ -730,7 +750,7 @@ class Approval(unittest.TestCase):
         self.assertIsNone(s["approval"])
 
     def test_approval_on_the_head_is_current(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviewDecision="APPROVED",
                 reviews={"nodes": [review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z")]},
@@ -742,25 +762,23 @@ class Approval(unittest.TestCase):
 
 class Conflict(unittest.TestCase):
     def test_conflicting_or_dirty_is_a_conflict(self) -> None:
-        self.assertTrue(pr_status.summarize(node(mergeable="CONFLICTING"), NOW)["conflict"])
-        self.assertTrue(pr_status.summarize(node(mergeStateStatus="DIRTY"), NOW)["conflict"])
-        self.assertFalse(pr_status.summarize(node(), NOW)["conflict"])
+        self.assertTrue(summarize(node(mergeable="CONFLICTING"), NOW)["conflict"])
+        self.assertTrue(summarize(node(mergeStateStatus="DIRTY"), NOW)["conflict"])
+        self.assertFalse(summarize(node(), NOW)["conflict"])
 
     def test_unknown_mergeability_is_reported_as_unknown(self) -> None:
         self.assertIsNone(
-            pr_status.summarize(node(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN"), NOW)[
-                "conflict"
-            ]
+            summarize(node(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN"), NOW)["conflict"]
         )
 
 
 class Ci(unittest.TestCase):
     def test_an_expected_status_is_pending(self) -> None:
-        s = pr_status.summarize(node(commits=checks(status("required", "EXPECTED"))), NOW)
+        s = summarize(node(commits=checks(status("required", "EXPECTED"))), NOW)
         self.assertEqual(pr_status.cell_ci(s), "🟡 pending 1")
 
     def test_a_rerun_replaces_the_failed_attempt_of_the_same_check(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 commits=checks(
                     run("e2e", "FAILURE", started="2026-12-10T00:00:00Z"),
@@ -773,9 +791,7 @@ class Ci(unittest.TestCase):
         self.assertEqual((s["ci_failing"], s["ci_pending"]), ([], ["e2e"]))
 
     def test_of_two_runs_started_together_the_one_listed_last_counts(self) -> None:
-        s = pr_status.summarize(
-            node(commits=checks(run("e2e", "FAILURE"), run("e2e", "SUCCESS"))), NOW
-        )
+        s = summarize(node(commits=checks(run("e2e", "FAILURE"), run("e2e", "SUCCESS"))), NOW)
         self.assertEqual(s["ci_failing"], [])
 
     def test_an_older_run_listed_after_a_newer_one_does_not_replace_it(self) -> None:
@@ -783,11 +799,11 @@ class Ci(unittest.TestCase):
             run("e2e", "SUCCESS", started="2026-12-11T00:00:00Z"),
             run("e2e", "FAILURE", started="2026-12-10T00:00:00Z"),
         )
-        s = pr_status.summarize(node(commits=contexts), NOW)
+        s = summarize(node(commits=contexts), NOW)
         self.assertEqual(pr_status.cell_ci(s), "🟢")
 
     def test_the_same_check_name_from_another_event_or_workflow_is_a_separate_check(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 commits=checks(
                     run("build", "FAILURE", started="2026-12-08T00:00:00Z"),
@@ -809,15 +825,13 @@ class Ci(unittest.TestCase):
 
     def test_check_names_are_listed_in_alphabetical_order(self) -> None:
         names = ["d", "a", "e", "c", "b"]
-        failing = pr_status.summarize(node(commits=checks(*(run(n, "ERROR") for n in names))), NOW)
-        waiting = pr_status.summarize(
-            node(commits=checks(*(status(n, "PENDING") for n in names))), NOW
-        )
+        failing = summarize(node(commits=checks(*(run(n, "ERROR") for n in names))), NOW)
+        waiting = summarize(node(commits=checks(*(status(n, "PENDING") for n in names))), NOW)
         self.assertEqual(failing["ci_failing"], sorted(names))
         self.assertEqual(waiting["ci_pending"], sorted(names))
 
     def test_a_name_failing_in_two_workflows_is_listed_once(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 commits=checks(run("build", "FAILURE"), run("build", "FAILURE", workflow="release"))
             ),
@@ -828,7 +842,7 @@ class Ci(unittest.TestCase):
     def test_a_check_run_outside_actions_is_keyed_by_its_name_apart_from_commit_statuses(
         self,
     ) -> None:
-        external: pr_status.CheckRun = {
+        external: Raw = {
             "__typename": "CheckRun",
             "name": "DCO",
             "conclusion": "FAILURE",
@@ -836,7 +850,7 @@ class Ci(unittest.TestCase):
             "startedAt": "2026-12-10T00:00:00Z",
             "checkSuite": {"workflowRun": None},
         }
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 commits=checks(external, status("DCO", "SUCCESS", created="2026-12-11T00:00:00Z"))
             ),
@@ -845,35 +859,29 @@ class Ci(unittest.TestCase):
         self.assertEqual(s["ci_failing"], ["DCO"])
 
     def test_failed_status_context_counts_as_failing(self) -> None:
-        s = pr_status.summarize(node(commits=checks(status("DCO", "FAILURE"))), NOW)
+        s = summarize(node(commits=checks(status("DCO", "FAILURE"))), NOW)
         self.assertEqual(s["ci_failing"], ["DCO"])
 
     def test_timeouts_and_errors_count_as_failing(self) -> None:
-        s = pr_status.summarize(
-            node(commits=checks(run("e2e", "TIMED_OUT"), status("gate", "ERROR"))), NOW
-        )
+        s = summarize(node(commits=checks(run("e2e", "TIMED_OUT"), status("gate", "ERROR"))), NOW)
         self.assertEqual(s["ci_failing"], ["e2e", "gate"])
 
     def test_a_cancelled_or_stale_newest_run_is_not_green(self) -> None:
         for conclusion in ("CANCELLED", "STALE"):
-            s = pr_status.summarize(
-                node(commits=checks(run("e2e", conclusion), run("lint", "NEUTRAL"))), NOW
-            )
+            s = summarize(node(commits=checks(run("e2e", conclusion), run("lint", "NEUTRAL"))), NOW)
             self.assertEqual(pr_status.cell_ci(s), "🔴 e2e", conclusion)
 
 
 class State(unittest.TestCase):
     def test_a_pr_that_is_no_longer_open_says_so(self) -> None:
-        s = pr_status.summarize(
-            node(state="MERGED", mergeable="UNKNOWN", mergeStateStatus="UNKNOWN"), NOW
-        )
+        s = summarize(node(state="MERGED", mergeable="UNKNOWN", mergeStateStatus="UNKNOWN"), NOW)
         self.assertEqual(pr_status.cell_notes(s).split("; ")[0], "merged")
         self.assertNotIn("unknown", pr_status.render([("o/r", s)]))
 
 
 class Render(unittest.TestCase):
     def test_the_unanswered_cell_names_each_kind_of_item(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [
@@ -896,7 +904,7 @@ class Render(unittest.TestCase):
         )
 
     def test_the_unanswered_cell_counts_threads_and_human_words(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviewThreads={"nodes": [thread(user("rev"), "2026-12-10T00:00:00Z")]},
                 reviews={
@@ -912,7 +920,7 @@ class Render(unittest.TestCase):
 
     def test_every_cell_is_escaped_so_a_row_keeps_its_cell_count(self) -> None:
         for base in (head_of(), head_of(3)):
-            s = pr_status.summarize(
+            s = summarize(
                 node(
                     baseRefName="feat|x",
                     baseRef=base,
@@ -924,7 +932,7 @@ class Render(unittest.TestCase):
             self.assertEqual(len(re.findall(r"(?<!\\)\|", row)), header.count("|"))
 
     def test_a_reviewer_without_a_login_or_slug_is_shown_by_type(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviewRequests={
                     "nodes": [
@@ -939,7 +947,7 @@ class Render(unittest.TestCase):
         self.assertEqual(s["requested"], ["EnterpriseTeam", "rev"])
 
     def test_pipes_are_escaped_and_long_reviewer_lists_are_cut(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 title="a | b",
                 reviewRequests={
@@ -954,31 +962,12 @@ class Render(unittest.TestCase):
         self.assertIn("error: x \\| y", table)
 
 
-def connection(nodes: object, cursor: str | None = None) -> dict[str, object]:
-    return {"pageInfo": {"hasNextPage": cursor is not None, "endCursor": cursor}, "nodes": nodes}
-
-
-def paged(pr: PullRequest) -> PullRequest:
-    """`pr` as a first read returns it: every connection on a single page."""
-    page: pr_status.PageInfo = {"hasNextPage": False, "endCursor": None}
-    pr = pr_status._decode(json.dumps(pr), PullRequest)
-    pr["reviewRequests"]["pageInfo"] = page
-    pr["reviewThreads"]["pageInfo"] = page
-    pr["reviews"]["pageInfo"] = page
-    pr["comments"]["pageInfo"] = page
-    for commit in pr["commits"]["nodes"] or []:
-        contexts = (commit["commit"]["statusCheckRollup"] or {}).get("contexts")
-        if contexts:
-            contexts["pageInfo"] = page
-    return pr
-
-
 class FakeCli:
     """Answers the gh subcommands the script runs; a PR missing from `prs` is a plain open one."""
 
     def __init__(
         self,
-        prs: Mapping[tuple[str, int], PullRequest] | None = None,
+        prs: Mapping[tuple[str, int], Raw] | None = None,
         listed: Sequence[tuple[str, int, bool]] = (),
         searched: Sequence[tuple[str, int, bool]] = (),
         current: str | None = None,
@@ -1058,13 +1047,13 @@ class FakeCli:
         key = (f"{v['owner']}/{v['name']}", int(v["number"]))
         if key in self.broken:
             raise RuntimeError("gh: Could not resolve to a PullRequest")
-        pr = paged(self.prs.get(key) or node(number=key[1]))
+        pr = self.prs.get(key) or node(number=key[1])
         return json.dumps({"data": {"repository": {"pullRequest": pr}}})
 
 
 class Authors(unittest.TestCase):
     def test_everything_about_the_author_is_measured_against_each_prs_own_author(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 author=user("alice"),
                 reviews={
@@ -1096,10 +1085,10 @@ class Authors(unittest.TestCase):
 
     def test_the_author_column_appears_only_when_rows_have_different_authors(self) -> None:
         one: list[tuple[str, Summary | ErrorRow]] = [
-            ("o/r", pr_status.summarize(node(number=n), NOW)) for n in (1, 2)
+            ("o/r", summarize(node(number=n), NOW)) for n in (1, 2)
         ]
         self.assertNotIn("Author", pr_status.render(one))
-        other = pr_status.summarize(node(number=3, author=bot("renovate")), NOW)
+        other = summarize(node(number=3, author=bot("renovate")), NOW)
         two = [*one, ("o/r", other), ("o/r", ErrorRow(number=4, error="x"))]
         lines = pr_status.render(two).splitlines()
         self.assertEqual(
@@ -1461,7 +1450,7 @@ class BrokenResponses(unittest.TestCase):
         return code, rows
 
     def answer(self, **over: object) -> dict[str, dict[str, dict[str, dict[str, object]]]]:
-        return {"data": {"repository": {"pullRequest": {**paged(node()), **over}}}}
+        return {"data": {"repository": {"pullRequest": {**node(), **over}}}}
 
     def test_a_missing_field_the_row_needs_is_an_error_row_that_names_it(self) -> None:
         response = self.answer()
@@ -1479,106 +1468,169 @@ class BrokenResponses(unittest.TestCase):
     def test_a_null_repository_is_an_error_row(self) -> None:
         code, rows = self.rows({"data": {"repository": None}})
         self.assertEqual(code, 1)
-        self.assertIn("NoneType", str(rows[0]["error"]))
-
-    def test_a_missing_field_the_row_does_not_need_costs_nothing(self) -> None:
-        untimed = {"author": bot("ci"), "body": "report"}
-        code, rows = self.rows(self.answer(comments=connection([untimed])))
-        self.assertEqual((code, rows[0]["open_comments"]), (0, 0))
+        self.assertEqual(
+            rows[0]["error"],
+            "bad answer from gh: data.repository is null, not an object",
+        )
 
     def error(self, **over: object) -> object:
         code, rows = self.rows(self.answer(**over))
         self.assertEqual(code, 1)
         return rows[0]["error"]
 
-    def test_a_null_time_is_an_error_row_only_when_it_is_compared(self) -> None:
-        untimed = {**comment(user("me"), ""), "createdAt": None}
-        code, rows = self.rows(self.answer(comments=connection([untimed])))
-        self.assertEqual((code, rows[0]["open_comments"]), (0, 0))
-        later = comment(user("rev"), "2026-12-10T00:00:00Z")
-        self.assertEqual(
-            self.error(comments=connection([untimed, later])),
-            "cannot read this PR: TypeError: "
-            "'>' not supported between instances of 'str' and 'NoneType'",
-        )
-
-    def test_a_null_check_name_is_an_error_row_only_next_to_another_name(self) -> None:
-        nameless = {**run("", "FAILURE"), "name": None}
-
-        def commits(*contexts: object) -> object:
-            rollup = {"contexts": connection(list(contexts))}
-            return {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
-
-        passed = {**nameless, "conclusion": "SUCCESS"}
-        code, rows = self.rows(self.answer(commits=commits(passed)))
-        self.assertEqual((code, rows[0]["ci_total"]), (0, 1))
-        self.assertIn(
-            "'<' not supported between instances of",
-            str(self.error(commits=commits(nameless, run("lint", "FAILURE")))),
-        )
-
-    def test_null_checks_are_an_error_row_only_when_a_page_is_added_to_them(self) -> None:
-        def commits(cursor: str | None) -> object:
-            rollup = {"contexts": connection(None, cursor)}
-            return {"nodes": [{"commit": {"statusCheckRollup": rollup}}]}
-
-        code, rows = self.rows(self.answer(commits=commits(None)))
-        self.assertEqual((code, rows[0]["ci_total"]), (0, 0))
-        response = self.answer(commits=commits("c1"))
-        response["data"]["repository"]["object"] = {
-            "statusCheckRollup": {"contexts": connection([run("e2e", "SUCCESS")])}
-        }
-        code, rows = self.rows(response)
-        self.assertEqual(
-            (code, rows[0]["error"]),
+    def test_a_field_of_the_wrong_type_is_an_error_row_that_names_it(self) -> None:
+        at = "2026-12-10T00:00:00Z"
+        passed, passing = run("e2e", "SUCCESS"), status("dco", "SUCCESS")
+        said, reviewed = comment(user("rev"), at), review(user("rev"), "APPROVED", at)
+        number = "a whole number"
+        broken: list[tuple[Raw, str]] = [
+            ({"number": None}, f"number is null, not {number}"),
+            ({"number": "7"}, f'number is "7", not {number}'),
+            ({"number": True}, f"number is true, not {number}"),
+            ({"title": 7}, "title is 7, not text"),
+            ({"isDraft": None}, "isDraft is null, not true or false"),
+            ({"isDraft": 0}, "isDraft is 0, not true or false"),
+            ({"reviewDecision": 1}, "reviewDecision is 1, not text"),
+            ({"createdAt": "soon"}, 'createdAt is "soon", not a time'),
+            ({"repository": None}, "repository is null, not an object"),
+            ({"author": "me"}, 'author is "me", not an object'),
+            ({"author": {"__typename": "User"}}, "author.login is missing, not text"),
+            ({"author": {"login": "me"}}, "author.__typename is missing, not text"),
+            ({"stack": {"number": 50, "size": 2}}, "stackEntry is null, not an object"),
             (
-                1,
-                "cannot read this PR: TypeError: "
-                "unsupported operand type(s) for +=: 'NoneType' and 'list'",
+                {"baseRef": {"associatedPullRequests": {"nodes": [{"number": 1}]}}},
+                "baseRef.associatedPullRequests.nodes[0].isCrossRepository is"
+                " missing, not true or false",
             ),
+            (
+                {"comments": connection([{**said, "createdAt": None}])},
+                "comments.nodes[0].createdAt is null, not text",
+            ),
+            (
+                {"comments": connection([said, {**said, "body": None}])},
+                "comments.nodes[1].body is null, not text",
+            ),
+            ({"comments": connection([None])}, "comments.nodes[0] is null, not an object"),
+            ({"comments": {"nodes": []}}, "comments.pageInfo is missing, not an object"),
+            (
+                {"reviews": connection([{**reviewed, "state": None}])},
+                "reviews.nodes[0].state is null, not text",
+            ),
+            (
+                {"reviewThreads": connection([{"comments": {"nodes": []}}])},
+                "reviewThreads.nodes[0].isResolved is missing, not true or false",
+            ),
+        ]
+        broken += [
+            ({field: None}, f"{field} is null, not text")
+            for field in (
+                *("title", "url", "state", "createdAt", "baseRefName", "headRefOid"),
+                *("mergeable", "mergeStateStatus"),
+            )
+        ]
+        broken += [
+            ({"commits": checks(check)}, f"contexts.nodes[0].{reason}")
+            for check, reason in (
+                ({**passed, "name": None}, "name is null, not text"),
+                ({**passed, "status": None}, "status is null, not text"),
+                ({**passed, "startedAt": 5}, "startedAt is 5, not text"),
+                ({**passed, "conclusion": 5}, "conclusion is 5, not text"),
+                ({**passed, "checkSuite": None}, "checkSuite is null, not an object"),
+                ({**passing, "context": None}, "context is null, not text"),
+                ({**passing, "state": None}, "state is null, not text"),
+                ({**passing, "createdAt": None}, "createdAt is null, not text"),
+                (
+                    {**passed, "__typename": "Check"},
+                    '__typename is "Check", not CheckRun or StatusContext',
+                ),
+            )
+        ]
+        for over, reason in broken:
+            with self.subTest(reason):
+                self.assertEqual(self.error(**over), f"bad answer from gh: {reason}")
+
+    def test_a_missing_field_is_an_error_row_even_where_null_is_allowed(self) -> None:
+        for field in ("author", "reviewDecision", "baseRef"):
+            response = self.answer()
+            del response["data"]["repository"]["pullRequest"][field]
+            code, rows = self.rows(response)
+            self.assertEqual(code, 1)
+            self.assertIn(f"bad answer from gh: {field} is missing, not ", str(rows[0]["error"]))
+
+    def test_null_checks_that_promise_another_page_are_an_error_row(self) -> None:
+        rollup = {"contexts": connection(None, "c1")}
+        self.assertEqual(
+            self.error(commits={"nodes": [{"commit": {"statusCheckRollup": rollup}}]}),
+            "bad answer from gh: contexts.nodes is null, not a list",
         )
+
+    def test_a_connection_without_nodes_is_an_error_row(self) -> None:
+        for name in pr_status.PR_CONNECTIONS:
+            with self.subTest(name):
+                self.assertEqual(
+                    self.error(**{name: connection(None)}),
+                    f"bad answer from gh: {name}.nodes is null, not a list",
+                )
 
     def test_a_null_later_page_is_an_error_row(self) -> None:
-        response = self.answer(comments=connection([], "c1"))
-        first, later = json.dumps(response), json.dumps(self.answer(comments=connection(None)))
+        answers = [self.answer(comments=connection([], "c1")), self.answer(comments=None)]
         with (
-            mock.patch.object(pr_status, "gh", side_effect=[first, later]),
-            self.assertRaisesRegex(TypeError, "^'NoneType' object is not iterable$"),
+            mock.patch.object(pr_status, "gh", side_effect=map(json.dumps, answers)),
+            mock.patch.object(sys, "argv", ["pr_status.py", "o/r#7"]),
+            mock.patch.object(sys, "stdout", io.StringIO()) as out,
         ):
-            pr_status.fetch("o/r", 7)
+            self.assertEqual(pr_status.main(), 1)
+        self.assertIn(
+            "error: bad answer from gh:"
+            " data.repository.pullRequest.comments is null, not an object",
+            out.getvalue(),
+        )
+
+    def test_what_github_may_leave_null_is_not_an_error(self) -> None:
+        unknown = {**run("e2e", None, status="QUEUED"), "startedAt": None}
+        code, rows = self.rows(
+            self.answer(
+                author=None,
+                reviewDecision=None,
+                baseRef=None,
+                stack=None,
+                stackEntry=None,
+                repository={"defaultBranchRef": None},
+                reviewRequests=connection([{"requestedReviewer": None}]),
+                reviews=connection(
+                    [{**review(user("rev"), "APPROVED", "2026-12-10T00:00:00Z"), "commit": None}]
+                ),
+                commits=checks({**unknown, "checkSuite": {"workflowRun": None}}),
+            )
+        )
+        row = rows[0]
+        self.assertEqual((code, row["author"], row["decision"]), (0, "ghost", None))
+        self.assertEqual((row["approval"], row["stacked_on"]), ("stale", None))
+        self.assertEqual((row["requested"], row["ci_pending"]), ([], ["e2e"]))
+
+    def test_checks_without_a_list_are_no_checks(self) -> None:
+        rollup = {"contexts": connection(None)}
+        commits: list[object] = [[{"commit": {"statusCheckRollup": rollup}}], [], None]
+        for nodes in commits:
+            code, rows = self.rows(self.answer(commits={"nodes": nodes}))
+            self.assertEqual((code, rows[0]["ci_total"]), (0, 0))
+
+    def test_a_pr_on_the_base_branch_that_may_not_be_seen_is_passed_over(self) -> None:
+        seen = {"number": 12, "isCrossRepository": False}
+        base = {"associatedPullRequests": {"nodes": [None, seen]}}
+        code, rows = self.rows(self.answer(baseRef=base, baseRefName="feat/a"))
+        self.assertEqual((code, rows[0]["parent"]), (0, 12))
 
     def test_a_review_without_a_submission_time_is_not_counted(self) -> None:
-        pending: dict[str, object] = {**review(user("rev"), "PENDING", "", body="draft")}
-        for unsent in ({**pending, "submittedAt": None}, {"author": user("rev")}):
-            code, rows = self.rows(self.answer(reviews=connection([unsent])))
-            self.assertEqual((code, rows[0]["review"]), (0, "n/a"))
+        unsent = {**review(user("rev"), "PENDING", "", body="draft"), "submittedAt": None}
+        code, rows = self.rows(self.answer(reviews=connection([unsent])))
+        self.assertEqual((code, rows[0]["review"]), (0, "n/a"))
 
     def test_a_thread_without_a_readable_comment_is_not_open(self) -> None:
         for comments in ([], None, [None]):
             silent = {"isResolved": False, "comments": {"nodes": comments}}
             code, rows = self.rows(self.answer(reviewThreads=connection([silent])))
             self.assertEqual((code, rows[0]["open_threads"]), (0, 0))
-
-    def test_a_null_pr_on_the_base_branch_is_an_error_row_only_for_a_stacked_pr(self) -> None:
-        base = {"associatedPullRequests": {"nodes": [None]}}
-        self.assertEqual(self.rows(self.answer(baseRef=base))[0], 0)
-        self.assertEqual(
-            self.error(baseRef=base, baseRefName="feat/a"),
-            "cannot read this PR: TypeError: 'NoneType' object is not subscriptable",
-        )
-
-    def test_a_null_the_table_needs_cannot_be_rendered(self) -> None:
-        nameless: pr_status.CheckRun = {**run("", "FAILURE"), "name": None}
-        broken: list[tuple[PullRequest, type[Exception]]] = [
-            (node(title=None), AttributeError),
-            (node(state=None), AttributeError),
-            (stacked(8, 1, 2, url=None), AttributeError),
-            (node(commits=checks(nameless)), TypeError),
-        ]
-        for pr, error in broken:
-            row = pr_status.summarize(pr, NOW)
-            with self.assertRaises(error):
-                pr_status.render([("o/r", row)])
 
     def test_a_pr_that_cannot_be_shown_is_an_error_row_among_the_others(self) -> None:
         broken = {
@@ -1609,13 +1661,6 @@ class BrokenResponses(unittest.TestCase):
         with mock.patch.object(pr_status, "summarize", side_effect=LookupError()):
             code, rows = self.rows(self.answer())
         self.assertEqual((code, rows[0]["error"]), (1, "cannot read this PR: LookupError: "))
-
-    def test_a_null_opening_time_is_an_error_only_without_a_human_review(self) -> None:
-        with self.assertRaises(AttributeError):
-            pr_status.summarize(node(createdAt=None), NOW)
-        reviewed = {"nodes": [review(user("rev"), "COMMENTED", "2026-12-10T00:00:00Z")]}
-        s = pr_status.summarize(node(createdAt=None, reviews=reviewed), NOW)
-        self.assertEqual(s["waiting_days"], 5)
 
     def test_a_scan_answered_with_something_other_than_json_is_an_error_exit(self) -> None:
         with (
@@ -1665,16 +1710,16 @@ class BrokenDiscovery(unittest.TestCase):
     def test_a_search_page_of_the_wrong_shape_is_an_error_exit_that_names_the_field(self) -> None:
         item = {"number": 1, "repository_url": "https://api.github.com/repos/o/r"}
         broken: list[tuple[object, str]] = [
-            (None, "null or missing, not an object"),
+            (None, "null, not an object"),
             ([], "[], not an object"),
-            ({**self.PAGE, "items": None}, "items is null or missing, not a list"),
-            ({**self.PAGE, "total_count": None}, "total_count is null or missing, not a whole"),
+            ({**self.PAGE, "items": None}, "items is null, not a list"),
+            ({**self.PAGE, "total_count": None}, "total_count is null, not a whole"),
             ({**self.PAGE, "total_count": True}, "total_count is true, not a whole number"),
             ({**self.PAGE, "incomplete_results": 1}, "incomplete_results is 1, not true or false"),
-            ({**self.PAGE, "items": [item, None]}, "items[1] is null or missing, not an object"),
+            ({**self.PAGE, "items": [item, None]}, "items[1] is null, not an object"),
             (
                 {**self.PAGE, "items": [{"number": 1}]},
-                "items[0].repository_url is null or missing, not text",
+                "items[0].repository_url is missing, not text",
             ),
             (
                 {**self.PAGE, "items": [{**item, "repository_url": "https://example.com"}]},
@@ -1693,9 +1738,7 @@ class BrokenDiscovery(unittest.TestCase):
                 )
 
     def test_a_current_repository_without_a_name_is_an_error_exit(self) -> None:
-        self.assertIn(
-            "nameWithOwner is null or missing, not text", self.failure({"nameWithOwner": None})
-        )
+        self.assertIn("nameWithOwner is null, not text", self.failure({"nameWithOwner": None}))
 
 
 def head_of(*numbers: int, elsewhere: Iterable[int] = ()) -> object:
@@ -1719,7 +1762,7 @@ def stacked(
     base: str = "main",
     parent: int | None = None,
     **over: object,
-) -> PullRequest:
+) -> Raw:
     return node(
         number=number,
         baseRefName=base,
@@ -1739,21 +1782,21 @@ def manual(number: int) -> str:
 
 
 class Stacks(unittest.TestCase):
-    def stack_cells(self, *nodes: PullRequest) -> list[str]:
+    def stack_cells(self, *nodes: Raw) -> list[str]:
         header, _, *lines = pr_status.render(
-            [("o/r", pr_status.summarize(n, NOW)) for n in nodes]
+            [("o/r", summarize(n, NOW)) for n in nodes]
         ).splitlines()
         column = header.split(" | ").index("Stack")
         return [line.split(" | ")[column] for line in lines]
 
     def test_base_other_than_the_default_branch_is_noted(self) -> None:
         self.assertEqual(
-            pr_status.summarize(node(baseRefName="feat/parent"), NOW)["stacked_on"], "feat/parent"
+            summarize(node(baseRefName="feat/parent"), NOW)["stacked_on"], "feat/parent"
         )
-        self.assertIsNone(pr_status.summarize(node(), NOW)["stacked_on"])
+        self.assertIsNone(summarize(node(), NOW)["stacked_on"])
 
     def test_a_native_stack_keeps_its_number_position_and_parent_in_the_data(self) -> None:
-        s = pr_status.summarize(stacked(5600, 4, 4, stack=5601, base="feat/a", parent=5594), NOW)
+        s = summarize(stacked(5600, 4, 4, stack=5601, base="feat/a", parent=5594), NOW)
         self.assertEqual(
             (s["stack"], s["stack_position"], s["stack_size"], s["parent"]), (5601, 4, 4, 5594)
         )
@@ -1768,7 +1811,7 @@ class Stacks(unittest.TestCase):
         )
 
     def test_a_pr_on_the_branch_of_another_open_pr_is_a_manual_stack(self) -> None:
-        s = pr_status.summarize(node(baseRefName="feat/a", baseRef=head_of(12)), NOW)
+        s = summarize(node(baseRefName="feat/a", baseRef=head_of(12)), NOW)
         self.assertEqual((s["stack"], s["parent"]), (None, 12))
         self.assertEqual(
             self.stack_cells(node(baseRefName="feat/a", baseRef=head_of(12))), [manual(12)]
@@ -1776,7 +1819,7 @@ class Stacks(unittest.TestCase):
         self.assertNotIn("base", pr_status.cell_notes(s))
 
     def test_a_base_branch_without_an_open_pr_is_not_a_stack(self) -> None:
-        s = pr_status.summarize(node(baseRefName="release-1.2", baseRef=head_of()), NOW)
+        s = summarize(node(baseRefName="release-1.2", baseRef=head_of()), NOW)
         self.assertIsNone(s["parent"])
         self.assertEqual(
             self.stack_cells(node(baseRefName="release-1.2", baseRef=head_of()), stacked(8, 1, 2)),
@@ -1787,35 +1830,33 @@ class Stacks(unittest.TestCase):
     def test_a_native_stack_on_a_branch_without_an_open_pr_keeps_its_base_in_notes(self) -> None:
         self.assertIn(
             "base release-1.2",
-            pr_status.cell_notes(pr_status.summarize(stacked(8, 1, 2, base="release-1.2"), NOW)),
+            pr_status.cell_notes(summarize(stacked(8, 1, 2, base="release-1.2"), NOW)),
         )
 
     def test_an_open_pr_into_another_repository_is_not_a_parent(self) -> None:
-        s = pr_status.summarize(
-            node(baseRefName="release-1.2", baseRef=head_of(elsewhere=[5])), NOW
-        )
+        s = summarize(node(baseRefName="release-1.2", baseRef=head_of(elsewhere=[5])), NOW)
         self.assertIsNone(s["parent"])
         self.assertIn("base release-1.2", pr_status.cell_notes(s))
         self.assertEqual(
-            pr_status.summarize(
-                node(baseRefName="feat/a", baseRef=head_of(12, elsewhere=[5])), NOW
-            )["parent"],
+            summarize(node(baseRefName="feat/a", baseRef=head_of(12, elsewhere=[5])), NOW)[
+                "parent"
+            ],
             12,
         )
 
     def test_an_open_pr_from_the_default_branch_is_not_a_parent(self) -> None:
-        s = pr_status.summarize(node(baseRef=head_of(3)), NOW)
+        s = summarize(node(baseRef=head_of(3)), NOW)
         self.assertIsNone(s["parent"])
 
     def test_the_stack_column_appears_only_when_a_row_is_stacked(self) -> None:
-        plain = pr_status.summarize(node(), NOW)
+        plain = summarize(node(), NOW)
         self.assertEqual(
             pr_status.render([("o/r", plain)]).splitlines()[0],
             "| PR | Title | Waiting | Rev | CI | Conflict | Unanswered | Notes |",
         )
         rows: list[tuple[str, Summary | ErrorRow]] = [
             ("o/r", plain),
-            ("o/r", pr_status.summarize(stacked(8, 1, 2), NOW)),
+            ("o/r", summarize(stacked(8, 1, 2), NOW)),
             ("o/r", {"number": 9, "error": "x"}),
         ]
         lines = pr_status.render(rows).splitlines()
@@ -1836,9 +1877,7 @@ class Stacks(unittest.TestCase):
             ),
             [manual(1)] * 3,
         )
-        self.assertNotIn(
-            "Stack", pr_status.render([("o/r", pr_status.summarize(node(number=1), NOW))])
-        )
+        self.assertNotIn("Stack", pr_status.render([("o/r", summarize(node(number=1), NOW))]))
 
     def test_a_manual_stack_on_an_open_pr_outside_the_table_shows_that_pr(self) -> None:
         self.assertEqual(
@@ -1884,10 +1923,8 @@ class Stacks(unittest.TestCase):
         )
 
     def test_the_bottom_of_a_manual_stack_on_another_branch_keeps_its_base_in_notes(self) -> None:
-        bottom = pr_status.summarize(
-            node(number=1, baseRefName="release-1.2", baseRef=head_of()), NOW
-        )
-        top = pr_status.summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
+        bottom = summarize(node(number=1, baseRefName="release-1.2", baseRef=head_of()), NOW)
+        top = summarize(node(number=2, baseRefName="feat/a", baseRef=head_of(1)), NOW)
         _, _, bottom_row, top_row = pr_status.render([("o/r", bottom), ("o/r", top)]).splitlines()
         self.assertIn(f"| {manual(1)} |", bottom_row)
         self.assertIn("base release-1.2", bottom_row)
@@ -1895,10 +1932,8 @@ class Stacks(unittest.TestCase):
 
 
 class Order(unittest.TestCase):
-    def numbers(self, *nodes: PullRequest) -> list[int | None]:
-        rows: list[tuple[str, Summary | ErrorRow]] = [
-            ("o/r", pr_status.summarize(n, NOW)) for n in nodes
-        ]
+    def numbers(self, *nodes: Raw) -> list[int | None]:
+        rows: list[tuple[str, Summary | ErrorRow]] = [("o/r", summarize(n, NOW)) for n in nodes]
         return [s["number"] for _, s in pr_status.stack_order(rows)]
 
     def test_a_native_stack_runs_from_the_trunk_up_where_its_first_pr_stands(self) -> None:
@@ -1947,7 +1982,7 @@ class Order(unittest.TestCase):
         self,
     ) -> None:
         rows: list[tuple[str, Summary | ErrorRow]] = [
-            ("o/r", pr_status.summarize(n, NOW))
+            ("o/r", summarize(n, NOW))
             for n in (
                 node(number=30),
                 node(number=31, baseRefName="a", baseRef=head_of(30)),
@@ -1979,31 +2014,26 @@ class Order(unittest.TestCase):
 
     def test_the_same_numbers_in_two_repositories_are_different_stacks(self) -> None:
         rows: list[tuple[str, Summary | ErrorRow]] = [
-            ("o/a", pr_status.summarize(stacked(1, 2, 2, parent=2, base="x"), NOW)),
-            ("o/b", pr_status.summarize(node(number=3), NOW)),
-            ("o/b", pr_status.summarize(stacked(2, 1, 2), NOW)),
+            ("o/a", summarize(stacked(1, 2, 2, parent=2, base="x"), NOW)),
+            ("o/b", summarize(node(number=3), NOW)),
+            ("o/b", summarize(stacked(2, 1, 2), NOW)),
         ]
         self.assertEqual(
             [(r, s["number"]) for r, s in pr_status.stack_order(rows)],
             [("o/a", 1), ("o/b", 3), ("o/b", 2)],
         )
 
-    def test_a_native_stack_without_a_position_has_no_place(self) -> None:
-        s = pr_status.summarize(node(stack={"number": 50, "size": 2}, stackEntry=None), NOW)
-        with self.assertRaises(TypeError):
-            pr_status.stack_order([("o/r", s)])
-
     def test_error_rows_keep_their_place(self) -> None:
         rows: list[tuple[str, Summary | ErrorRow]] = [
             ("o/r", {"number": 1, "error": "x"}),
-            ("o/r", pr_status.summarize(node(number=2), NOW)),
+            ("o/r", summarize(node(number=2), NOW)),
         ]
         self.assertEqual(pr_status.stack_order(rows), rows)
 
 
 class ReviewState(unittest.TestCase):
-    def state(self, *reviews: pr_status.Review, **over: object) -> tuple[str, str]:
-        s = pr_status.summarize(node(reviews={"nodes": list(reviews)}, **over), NOW)
+    def state(self, *reviews: Raw, **over: object) -> tuple[str, str]:
+        s = summarize(node(reviews={"nodes": list(reviews)}, **over), NOW)
         return s["review"], pr_status.cell_review(s)
 
     def test_bot_reviews_and_my_own_reviews_leave_the_state_na(self) -> None:
@@ -2044,7 +2074,7 @@ class ReviewState(unittest.TestCase):
         )
 
     def test_a_dismissed_approval_leaves_a_review_but_no_approval(self) -> None:
-        s = pr_status.summarize(
+        s = summarize(
             node(
                 reviews={
                     "nodes": [
@@ -2059,10 +2089,8 @@ class ReviewState(unittest.TestCase):
 
 
 class Notes(unittest.TestCase):
-    def notes(self, *reviews: pr_status.Review, **over: object) -> str:
-        return pr_status.cell_notes(
-            pr_status.summarize(node(reviews={"nodes": list(reviews)}, **over), NOW)
-        )
+    def notes(self, *reviews: Raw, **over: object) -> str:
+        return pr_status.cell_notes(summarize(node(reviews={"nodes": list(reviews)}, **over), NOW))
 
     def test_a_github_decision_that_matches_the_review_column_is_left_out(self) -> None:
         self.assertEqual(
@@ -2131,9 +2159,8 @@ class Fetch(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
 
-    def first_read(self, **over: object) -> pr_status.FirstRead:
-        first = {"pullRequest": {**paged(node()), **over}}
-        return pr_status._decode(json.dumps(first), pr_status.FirstRead)
+    def first_read(self, **over: object) -> Raw:
+        return {"pullRequest": node(**over)}
 
     def test_later_pages_of_a_connection_are_read_and_appended(self) -> None:
         fake = FakeGh(
@@ -2150,28 +2177,30 @@ class Fetch(unittest.TestCase):
         )
         self.use(fake)
         pr = pr_status.fetch("o/r", 7)
-        self.assertEqual(len(pr["reviewThreads"]["nodes"]), 2)
+        self.assertEqual(len(pr.threads), 2)
         self.assertEqual(fake.calls[1]["after"], ("--raw-field", "t1"))
         self.assertIn("reviewThreads(first: 100, after: $after)", fake.calls[1]["query"][1])
 
     def test_each_connection_is_paged_by_a_query_of_its_own(self) -> None:
-        rev, at = user("rev"), "2026-12-10T00:00:00Z"
-        items: dict[str, object] = {
-            "reviewRequests": {"requestedReviewer": rev},
-            "reviewThreads": thread(rev, at),
-            "reviews": review(rev, "COMMENTED", at, body="why?"),
-            "comments": comment(rev, at),
+        rev, at, later = user("rev"), "2026-12-10T00:00:00Z", "2026-12-11T00:00:00Z"
+        items: dict[str, list[object]] = {
+            "reviewRequests": [{"requestedReviewer": user(n)} for n in ("rev", "other")],
+            "reviewThreads": [thread(rev, at), thread(rev, later, resolved=True)],
+            "reviews": [review(rev, "COMMENTED", at, body="why?"), review(rev, "APPROVED", later)],
+            "comments": [comment(rev, at), comment(rev, later)],
         }
         self.assertEqual(list(items), list(pr_status.PR_CONNECTIONS))
-        for name, item in items.items():
+        for name, (first, second) in items.items():
             with self.subTest(name):
                 fake = FakeGh(
-                    self.first_read(**{name: connection([item], "c1")}),
-                    [{"pullRequest": {name: connection([item, item])}}],
+                    self.first_read(**{name: connection([first], "c1")}),
+                    [{"pullRequest": {name: connection([second, first])}}],
                 )
+                at_once = FakeGh(self.first_read(**{name: connection([first, second, first])}))
+                with mock.patch.object(pr_status, "gh", at_once):
+                    whole = pr_status.fetch("o/r", 7)
                 with mock.patch.object(pr_status, "gh", fake):
-                    pr = pr_status.fetch("o/r", 7)
-                self.assertEqual(json.loads(json.dumps(pr))[name]["nodes"], [item] * 3)
+                    self.assertEqual(pr_status.fetch("o/r", 7), whole)
                 self.assertEqual(len(fake.calls), 2)
                 self.assertIn(f"{{ {name}(first: 100, after: $after)", fake.calls[1]["query"][1])
 
@@ -2192,7 +2221,7 @@ class Fetch(unittest.TestCase):
             part = (
                 {"commits": {"nodes": [{"commit": commit}]}} if name == "checks" else {name: page}
             )
-            repository = {"pullRequest": {**paged(node()), **part}, "object": commit}
+            repository = {"pullRequest": {**node(), **part}, "object": commit}
             return json.dumps({"data": {"repository": repository}})
 
         with mock.patch.object(pr_status, "gh", answer):
@@ -2219,7 +2248,7 @@ class Fetch(unittest.TestCase):
         self.assertEqual((calls, s.get("incomplete")), (100, ["comments"]))
 
     def test_a_row_read_to_the_end_does_not_mention_it(self) -> None:
-        self.assertNotIn("incomplete", pr_status.summarize(node(), NOW))
+        self.assertNotIn("incomplete", summarize(node(), NOW))
 
     def test_later_pages_of_checks_are_read_from_the_head_commit(self) -> None:
         rollup = {"contexts": connection([run("lint", "SUCCESS")], "c1")}

@@ -39,7 +39,16 @@ python3 -I skills/pr-status/scripts/pr_status.py --repo OWNER/REPO
 python3 -I skills/pr-status/scripts/test_pr_status.py
 ```
 
-The script turns what `gh` returns into typed structures at one decode point, and it checks a field where it is read.
+## JSON output
+
+`--format json` prints an array in table order. A row that could not be read has the keys `number`, `error` and `repo` and nothing else; any other row has every key listed in [SKILL.md](skills/pr-status/SKILL.md#json-output), with its type and whether it can be null. The extra key `incomplete` appears only when part of the row was not read to the end. Answers from `gh` are checked in one place when they are decoded, so a field of the wrong type gives an error row, never a null in a key documented as not null.
+
+## When something goes wrong
+
+- `gh` is not installed or cannot be run: one message on stderr and exit 1.
+- A search answer that is not a list of PRs: one message that names the field, and exit 1.
+- One PR cannot be read or shown: its row becomes an error row that names the field or gives the message from `gh`, the other rows are printed as usual, and the script exits 1.
+- Reading the later pages of one PR's reviews, comments, threads, checks or requested reviewers leads nowhere new, or passes 100 pages: the script stops there, keeps what it has read, and the row says what was not read to the end.
 
 ## Type checks and linting
 

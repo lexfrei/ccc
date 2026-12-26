@@ -28,7 +28,7 @@ Resolve the scope from the request before running anything:
 python3 -I scripts/pr_status.py [--repo O/R ...] [--org O ...] [--author LOGIN] [--search='QUERY'] [--exclude-team ORG/TEAM ...] [--include-drafts] [--exclude REF ...] [PR ...]
 ```
 
-`--format json` prints the same data as JSON for further processing, in table order: `author` is the PR author's login, `review` holds the state name (`n/a`, `ok`, `not ok`, `comment`), `base` is the base branch, `stack`, `stack_position`, `stack_size` and `parent` are null outside a stack, and `stacked_on` names any base other than the default branch, stack or not. Discovery costs at least one REST search call per `--repo` and `--org`, and one more per further 100 PRs. GitHub allows 30 search calls a minute per user, shared with that user's other clients; when they run out, the script waits a minute and tries again, twice at most. A PR that cannot be read or shown becomes an error row among the others, which says what went wrong and names a missing field, and the script then exits 1; a scan that fails, for example on a mistyped repository or on an answer that is not a search result, stops the run with exit 1, and so does a `gh` that is not installed or cannot be run. Each PR costs one `gh api graphql` call plus one per further page of 100 review threads, reviews, issue comments, requested reviewers or checks, up to 100 pages of each; the read is repeated once when GitHub has not computed mergeability of an open PR yet. A server that predates stacked pull requests rejects the stack fields: the first read is then repeated once without them, and the rest of the run leaves them out.
+`--format json` prints the same data as JSON for further processing, in table order; [JSON output](#json-output) lists the keys. Discovery costs at least one REST search call per `--repo` and `--org`, and one more per further 100 PRs. GitHub allows 30 search calls a minute per user, shared with that user's other clients; when they run out, the script waits a minute and tries again, twice at most. A PR that cannot be read or shown becomes an error row among the others, which says what went wrong and names the field at fault, and the script then exits 1; a scan that fails, for example on a mistyped repository or on an answer that is not a search result, stops the run with exit 1, and so does a `gh` that is not installed or cannot be run. Each PR costs one `gh api graphql` call plus one per further page of 100 review threads, reviews, issue comments, requested reviewers or checks, up to 100 pages of each; the read is repeated once when GitHub has not computed mergeability of an open PR yet. A server that predates stacked pull requests rejects the stack fields: the first read is then repeated once without them, and the rest of the run leaves them out.
 
 ## Reading the columns
 
@@ -47,6 +47,51 @@ Rows come sorted by repository and number, except that the rows of one stack are
   - `review comments` — non-empty bodies of human reviews submitted as plain comments, not approvals or change requests, after the author's last word.
   - `comments` — human issue comments after the author's last word.
 - **Notes**: `merged` or `closed` for a PR named explicitly that is no longer open, draft, GitHub's review decision when it differs from the one the Rev column implies (`APPROVED` for ✅ and ✓, `CHANGES_REQUESTED` for ❌, `REVIEW_REQUIRED` for 💬 and ➖), such as `REVIEW_REQUIRED` next to ✅ when a branch rule wants more approvals or `APPROVED` next to ➖ when a bot's approval carries the decision, `base …` for a base other than the default branch that is not the head branch of another open PR of the same repository, stacked or not, requested reviewers (first three, then `+N`), `bot reviews paused` when a bot posted CodeRabbit's pause notice (`paused automatic reviews`) and no human has commented `@coderabbitai resume` since, `not read to the end: …` when the reviews, comments, threads, checks or requested reviewers named there were cut short, because they ran past 100 pages or GitHub's paging led nowhere new; the counts of such a row may be too low.
+
+## JSON output
+
+`--format json` prints one array in table order. A row that has an `error` key is an error row; the others are normal rows. The script checks the type of every field it reads from GitHub, so a row either has the types below or is an error row.
+
+A normal row has these keys, in this order:
+
+| Key | Type | Null | Meaning |
+| --- | --- | --- | --- |
+| `number` | integer | no | PR number |
+| `title` | string | no | PR title |
+| `url` | string | no | PR address |
+| `draft` | boolean | no | whether the PR is a draft |
+| `state` | string | no | `OPEN`, `CLOSED` or `MERGED` |
+| `head` | string | no | first 12 characters of the head commit |
+| `decision` | string | yes | GitHub's review decision: `APPROVED`, `CHANGES_REQUESTED` or `REVIEW_REQUIRED`; null when GitHub gives none |
+| `open_threads` | integer | no | `threads` in the Unanswered column |
+| `bot_findings` | integer | no | `bot findings outside threads` in that column |
+| `human_review_bodies` | integer | no | `review comments` in that column |
+| `open_comments` | integer | no | `comments` in that column |
+| `changes_requested` | array of strings | no | logins of the reviewers whose change request stands |
+| `bot_paused` | boolean | no | whether the `bot reviews paused` note applies |
+| `waiting_days` | integer | no | whole days waited, counted from the exact time |
+| `waiting_since` | string | no | what `since` is: `review`, the last human review, or `opened` |
+| `since` | string | no | UTC date the wait is counted from, `YYYY-MM-DD` |
+| `author` | string | no | login of the PR author; `ghost` when the account was deleted, as on GitHub's pages |
+| `approval` | string | yes | `head` when a standing approval is on the head commit, `stale` when all are older; null without one |
+| `review` | string | no | `n/a`, `ok`, `not ok` or `comment` |
+| `conflict` | boolean | yes | null while GitHub has not computed it, and usually for a PR that is no longer open |
+| `ci_failing` | array of strings | no | names of the checks that did not pass, each once |
+| `ci_pending` | array of strings | no | names of the pending checks, one entry per check |
+| `ci_total` | integer | no | number of checks, counting the newest run of each |
+| `base` | string | no | base branch |
+| `stacked_on` | string | yes | base branch when it is not the default branch, stack or not |
+| `parent` | integer | yes | open PR whose head branch is the base; null when there is none or the base is the default branch |
+| `stack` | integer | yes | number of the native stack; null outside one, also in a manual stack |
+| `stack_position` | integer | yes | position in the native stack; null when `stack` is |
+| `stack_size` | integer | yes | size of the native stack; null when `stack` is |
+| `requested` | array of strings | no | requested reviewers: logins, team slugs, or the type when there is neither |
+| `incomplete` | array of strings | no | present only when something was cut short: any of `requested reviewers`, `review threads`, `reviews`, `comments`, `checks` |
+| `repo` | string | no | `OWNER/REPO` |
+
+An error row has three keys, none of them null: `number` (integer), `error` (string, one line of at most 120 characters) and `repo` (string).
+
+What GitHub itself may leave out is not an error. A reviewer or commenter whose account was deleted counts under the login `ghost`, a review not submitted yet is ignored, and so is a requested reviewer GitHub does not name.
 
 ## Review bots
 
