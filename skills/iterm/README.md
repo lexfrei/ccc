@@ -1,6 +1,6 @@
 # iterm
 
-Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown and `iterm-session` for launching new top-level sessions in named worktrees.
+Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown, `iterm-session` for launching new top-level sessions in named worktrees, and `session-watch` for noticing and answering sessions stuck on a prompt.
 
 ## Installation
 
@@ -51,3 +51,31 @@ python3 -m unittest discover --start-directory skills/iterm-session/tests
 ```
 
 The unit tests do not create terminals or call Claude. `evals/evals.json` contains dry-run reasoning cases for placement, ownership and permission boundaries.
+
+### session-watch
+
+Invoke with `/iterm:session-watch`, or ask which sessions are waiting or what is on another session's screen. It is meant for a session that leads others: a worker stuck on a permission prompt or a question sends no message, so something has to look.
+
+- `scripts/watch.py` polls `claude agents --json` for an explicit list of session ids and exits as soon as one of them has been waiting for the threshold, 180 seconds by default, or has left the listing. Run in the background, its exit wakes the session that started it. The list is mandatory, so two sessions leading separate groups of workers never both answer the same prompt. `--once` lists the sessions waiting right now and needs no list.
+- `scripts/tab.py` finds the iTerm2 tab of a session by its terminal, prints the screen, or types an answer. It refuses to type unless the session is waiting on a prompt and the screen is still the one you read. `--force` lifts the first condition and allows leaving out the screen id; an id that is given is always checked.
+
+```bash
+python3 skills/session-watch/scripts/watch.py --session-id <sessionId> --threshold 180 --timeout 3600
+uv run --script skills/session-watch/scripts/tab.py screen --session-id <sessionId>
+uv run --script skills/session-watch/scripts/tab.py send --session-id <sessionId> --screen <id> --key 2
+python3 skills/session-watch/scripts/test_watch.py
+python3 skills/session-watch/scripts/test_tab.py
+```
+
+The listing covers interactive and background sessions. Agent-team teammates in split panes are not in it. The session fields were verified on Claude Code 2.1.355.
+
+## Type checks and linting
+
+The Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
+
+```bash
+uvx --with iterm2 mypy --strict skills/session-watch/scripts/*.py
+uvx --with iterm2 mypy --strict skills/iterm-session/scripts/*.py skills/iterm-session/tests/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN skills/session-watch skills/iterm-session
+uvx ruff format --isolated --line-length 100 --check skills/session-watch skills/iterm-session
+```
