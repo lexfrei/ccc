@@ -15,6 +15,16 @@ SESSION_ID: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}"
 PRUNE_AFTER_SECONDS: Final[int] = 30 * 24 * 60 * 60
 
 
+def read_input() -> bytes:
+    # Python sets sys.stdin to None when the descriptor is closed.
+    if sys.stdin is None:
+        return b""
+    try:
+        return sys.stdin.buffer.read()
+    except OSError:
+        return b""
+
+
 def parse_session_id(raw: bytes) -> str:
     """The id is used as a file name, so anything but a plain id comes back empty."""
     try:
@@ -89,7 +99,7 @@ def prune(config: Path, current: str, now: float) -> None:
 
 
 def main() -> None:
-    session_id = parse_session_id(sys.stdin.buffer.read())
+    session_id = parse_session_id(read_input())
     if not session_id:
         return
     try:

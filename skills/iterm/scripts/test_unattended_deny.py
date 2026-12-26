@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Runnable check for unattended_deny.py. Run: python3 test_unattended_deny.py"""
 
+import io
 import json
 import os
 import subprocess
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Final
+from unittest.mock import Mock, patch
+
+import unattended_deny
 
 HOOK: Final[Path] = Path(__file__).with_name("unattended_deny.py")
 BASH: Final[dict[str, object]] = {
@@ -80,6 +86,23 @@ def test_marked_session_denies_when_input_is_unusable() -> None:
         assert_denied(run("1", stdin))
     assert_denied(run("1", {}))
     assert_denied(run("1", {"tool_name": 7}))
+
+
+def test_input_that_cannot_be_read_counts_as_unusable() -> None:
+    failing = SimpleNamespace(buffer=SimpleNamespace(read=Mock(side_effect=OSError)))
+    for stdin in (None, failing):
+        for marker, denied in (("1", True), ("agents", False), ("", False)):
+            out = io.StringIO()
+            with (
+                patch("sys.stdin", stdin),
+                patch.dict(os.environ, {"CCC_UNATTENDED": marker}),
+                redirect_stdout(out),
+            ):
+                unattended_deny.main()
+            if denied:
+                assert_denied(out.getvalue())
+            else:
+                assert out.getvalue() == "", marker
 
 
 def test_agents_marker_spares_the_lead() -> None:

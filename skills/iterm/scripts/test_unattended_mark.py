@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Final
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import unattended_mark
 
@@ -104,6 +104,18 @@ def test_unreadable_input_changes_nothing() -> None:
             run(Path(tmp), marker, {})
             for stdin in UNREADABLE:
                 run(Path(tmp), marker, stdin)
+        assert files(Path(tmp)) == {f"iterm-unattended/{SESSION}": "1"}
+
+
+def test_input_that_cannot_be_read_changes_nothing() -> None:
+    failing = SimpleNamespace(buffer=SimpleNamespace(read=Mock(side_effect=OSError)))
+    with tempfile.TemporaryDirectory() as tmp:
+        run(Path(tmp), "1", start())
+        for stdin in (None, failing):
+            for marker in ("", "agents"):
+                env = {"CLAUDE_CONFIG_DIR": tmp, "CCC_UNATTENDED": marker}
+                with patch("sys.stdin", stdin), patch.dict(os.environ, env):
+                    unattended_mark.main()
         assert files(Path(tmp)) == {f"iterm-unattended/{SESSION}": "1"}
 
 

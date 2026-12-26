@@ -98,7 +98,7 @@ These prompts stay on screen, and `session-watch` is what catches them in a sess
 - `AskUserQuestion` and `ExitPlanMode` raise the same event but ask a person for an answer, so the hook leaves them alone under either value. If another plugin takes over plan approval and shows the plan elsewhere, no permission request is raised at all, and the session waits inside that tool.
 - According to the Claude Code documentation, the hook is not consulted for sandbox network prompts, and MCP input requests and the folder-trust dialog can still wait. This was not tested.
 
-Hook input that is empty or malformed never turns into an approval: under `1` the prompt is still refused, and under `agents` it stays on screen.
+Hook input that is unreadable, empty or malformed never turns into an approval: under `1` the prompt is still refused, and under `agents` it stays on screen.
 
 The behavior was measured on Claude Code 2.1.355 with `rm -rf "$(ls -d DIR)"`, a removal whose target comes from a command substitution. Other command shapes were not tested.
 
