@@ -282,6 +282,17 @@ def test_dry_run_leaves_the_recorded_results_alone() -> None:
             assert results(store) == [["pass"]] * 4
 
 
+def test_timeout_with_output_on_one_stream_is_reported() -> None:
+    streams: list[tuple[bytes | None, bytes | None]] = [(b"said", None), (None, b"said")]
+    for stdout, stderr in streams:
+        expired = subprocess.TimeoutExpired("bench", 1.5, output=stdout, stderr=stderr)
+        with mock.patch.object(subprocess, "run", side_effect=expired):
+            assert runner.execute("bench", False, 1.5, None) == (
+                None,
+                "said\n[timed out after 1.5s]",
+            )
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

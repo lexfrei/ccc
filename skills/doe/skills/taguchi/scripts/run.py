@@ -76,6 +76,11 @@ def extract(pattern: str, text: str) -> float | None:
         raise ValueError(f"--metric captured {group!r}, which is not a number") from None
 
 
+def _text(stream: str | bytes | None) -> str:
+    """What a killed command left in one stream: bytes on POSIX even in text mode."""
+    return stream.decode(errors="replace") if isinstance(stream, bytes) else stream or ""
+
+
 def execute(command: str, use_shell: bool, timeout: float | None, log_path: str | None) -> Outcome:
     code: int | None
     try:
@@ -89,10 +94,7 @@ def execute(command: str, use_shell: bool, timeout: float | None, log_path: str 
         output = completed.stdout + completed.stderr
         code = completed.returncode
     except subprocess.TimeoutExpired as expired:
-        # mypy is right: with output on only one stream this mixes bytes and str and raises.
-        partial: str | bytes = (expired.stdout or "") + (expired.stderr or "")  # type: ignore[operator]
-        if isinstance(partial, bytes):
-            partial = partial.decode(errors="replace")
+        partial = _text(expired.stdout) + _text(expired.stderr)
         output = f"{partial}\n[timed out after {timeout}s]"
         code = None
     if log_path:
