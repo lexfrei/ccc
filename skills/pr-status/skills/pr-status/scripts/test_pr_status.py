@@ -1445,8 +1445,11 @@ class BrokenResponses(unittest.TestCase):
     """What a response that breaks GitHub's schema costs, seen from the command line."""
 
     def rows(self, response: object) -> tuple[int, list[dict[str, object]]]:
-        """The exit code and the JSON rows when gh answers every call with `response`."""
-        answer = subprocess.CompletedProcess(["gh"], 0, json.dumps(response), "")
+        return self.rows_of(json.dumps(response))
+
+    def rows_of(self, text: str) -> tuple[int, list[dict[str, object]]]:
+        """The exit code and the JSON rows when gh prints `text` for every call."""
+        answer = subprocess.CompletedProcess(["gh"], 0, text, "")
         with (
             mock.patch.object(subprocess, "run", return_value=answer),
             mock.patch.object(sys, "argv", ["pr_status.py", "o/r#7", "--format", "json"]),
@@ -1462,9 +1465,15 @@ class BrokenResponses(unittest.TestCase):
     def test_a_missing_field_the_row_needs_is_an_error_row_that_names_it(self) -> None:
         response = self.answer()
         del response["data"]["repository"]["pullRequest"]["title"]
-        self.assertEqual(
-            self.rows(response), (1, [{"number": 7, "error": "'title'", "repo": "o/r"}])
-        )
+        code, rows = self.rows(response)
+        self.assertEqual((code, list(rows[0])), (1, ["number", "error", "repo"]))
+        self.assertRegex(str(rows[0]["error"]), "^bad answer from gh: .*title.* missing")
+
+    def test_an_answer_that_is_not_json_is_an_error_row_that_says_so(self) -> None:
+        for text in ("", "<html>", '{"data": '):
+            code, rows = self.rows_of(text)
+            self.assertEqual(code, 1)
+            self.assertIn("bad answer from gh: not JSON: ", str(rows[0]["error"]))
 
     def test_a_null_repository_is_an_error_row(self) -> None:
         code, rows = self.rows({"data": {"repository": None}})
@@ -1488,6 +1497,7 @@ class BrokenResponses(unittest.TestCase):
         later = comment(user("rev"), "2026-12-10T00:00:00Z")
         self.assertEqual(
             self.error(comments=connection([untimed, later])),
+            "cannot read this PR: TypeError: "
             "'>' not supported between instances of 'str' and 'NoneType'",
         )
 
@@ -1520,7 +1530,11 @@ class BrokenResponses(unittest.TestCase):
         code, rows = self.rows(response)
         self.assertEqual(
             (code, rows[0]["error"]),
-            (1, "unsupported operand type(s) for +=: 'NoneType' and 'list'"),
+            (
+                1,
+                "cannot read this PR: TypeError: "
+                "unsupported operand type(s) for +=: 'NoneType' and 'list'",
+            ),
         )
 
     def test_a_null_later_page_is_an_error_row(self) -> None:
@@ -1548,7 +1562,8 @@ class BrokenResponses(unittest.TestCase):
         base = {"associatedPullRequests": {"nodes": [None]}}
         self.assertEqual(self.rows(self.answer(baseRef=base))[0], 0)
         self.assertEqual(
-            self.error(baseRef=base, baseRefName="feat/a"), "'NoneType' object is not subscriptable"
+            self.error(baseRef=base, baseRefName="feat/a"),
+            "cannot read this PR: TypeError: 'NoneType' object is not subscriptable",
         )
 
     def test_a_null_the_table_needs_cannot_be_rendered(self) -> None:
@@ -1592,7 +1607,7 @@ class BrokenResponses(unittest.TestCase):
     def test_an_error_without_a_message_is_named_by_its_type(self) -> None:
         with mock.patch.object(pr_status, "summarize", side_effect=LookupError()):
             code, rows = self.rows(self.answer())
-        self.assertEqual((code, rows[0]["error"]), (1, "LookupError"))
+        self.assertEqual((code, rows[0]["error"]), (1, "cannot read this PR: LookupError: "))
 
     def test_a_null_opening_time_is_an_error_only_without_a_human_review(self) -> None:
         with self.assertRaises(AttributeError):
@@ -1610,7 +1625,7 @@ class BrokenResponses(unittest.TestCase):
         ):
             pr_status.main()
         self.assertEqual(exit_.exception.code, 1)
-        self.assertIn("error: Expecting value", err.getvalue())
+        self.assertIn("error: bad answer from gh: not JSON: Expecting value", err.getvalue())
 
 
 class Script(unittest.TestCase):

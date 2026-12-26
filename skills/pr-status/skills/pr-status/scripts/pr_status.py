@@ -441,7 +441,7 @@ class Json:
 
 def _decode(text: str, shape: type[Shape], *path: str) -> Shape:
     """The JSON gh printed, or the part of it under `path`, as `shape`."""
-    data: Any = json.loads(text)
+    data: Any = _load(text)
     for key in path:
         data = data[key]
     # checked here: it is JSON and `path` exists. Not checked: `shape`; a field is checked where it
@@ -461,8 +461,16 @@ def _no_attribute(name: str) -> AttributeError:
     return AttributeError(f"'NoneType' object has no attribute '{name}'")
 
 
+def _load(text: str) -> object:
+    try:
+        value: object = json.loads(text)
+    except ValueError as e:
+        raise BrokenResponse(f"bad answer from gh: not JSON: {e}") from None
+    return value
+
+
 def _answer(text: str) -> Json:
-    return Json(json.loads(text))
+    return Json(_load(text))
 
 
 def _found_pr(item: Json) -> tuple[str, int]:
@@ -1112,6 +1120,17 @@ def render(rows: list[tuple[str, Summary | ErrorRow]]) -> str:
     return "\n".join(lines)
 
 
+def problem(e: Exception) -> str:
+    """One line that says what went wrong with a PR."""
+    if isinstance(e, KeyError):
+        text = f"bad answer from gh: {e} is missing"
+    elif isinstance(e, (RuntimeError, ValueError)):
+        text = str(e)
+    else:
+        text = f"cannot read this PR: {type(e).__name__}: {e}"
+    return text.splitlines()[0][:120]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("prs", nargs="*", help="PR refs: owner/repo#N, URL, or N with a single --repo")
@@ -1188,8 +1207,7 @@ def main() -> int:
             render(stack_order([(repo, s)]))
             rows.append((repo, s))
         except Exception as e:
-            problem = str(e) or type(e).__name__
-            rows.append((repo, {"number": number, "error": problem.splitlines()[0][:120]}))
+            rows.append((repo, {"number": number, "error": problem(e)}))
 
     rows = stack_order(rows)
     if a.format == "json":
