@@ -182,6 +182,18 @@ def test_line_breaks_in_levels_do_not_break_the_table() -> None:
     assert cell("two\nlines|x") == "two lines\\|x"
 
 
+def test_a_factor_named_like_a_column_of_the_results_is_refused() -> None:
+    for name in ("run", "Run", "result", "RESULT", "result_1", "result2"):
+        try:
+            parse_spec([f"{name}=a,b", "b=1,2", "c=1,2"])
+        except ValueError as error:
+            assert str(error).startswith(f"{name}: ")
+            continue
+        raise AssertionError(f"accepted a factor named {name}")
+    free = ["runner=a,b", "result_type=1,2", "time_limit=1,2", "y=1,2", "value=1,2"]
+    assert len(parse_spec(free)) == 5
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

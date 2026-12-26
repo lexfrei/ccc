@@ -24,6 +24,7 @@ import io
 import locale
 import math
 import random
+import re
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -34,6 +35,10 @@ from typing import Final, Literal, NamedTuple
 FAIL_WORDS: Final = {"fail", "failed", "bad", "broken", "red", "no", "false", "0"}
 PASS_WORDS: Final = {"pass", "passed", "ok", "good", "green", "yes", "true", "1"}
 BINARY_WORDS: Final = FAIL_WORDS | PASS_WORDS
+# What `experiment.py csv` and the run sheets call the outcome.
+RESULT_COLUMN: Final = re.compile(r"result_?[0-9]*", re.IGNORECASE)
+RUN_COLUMN: Final = "run"
+# Tried only in a sheet without a result column.
 OUTCOME_HINTS: Final = ("result", "outcome", "y", "value", "latency", "time", "duration")
 COVARIATE_PREFIX: Final = "cov_"
 
@@ -116,23 +121,25 @@ def classify(columns: Sequence[str], outcomes: Sequence[str], covariates: Sequen
 
     A `cov_` prefix marks a covariate — that is what `experiment.py csv`
     emits, because a column nobody could set is not a factor and ranking it
-    as one invents a suspect the array never controlled.
+    as one invents a suspect the array never controlled. With a `result` column
+    present, a name such as `time_limit` or `latency` is a factor like any other.
     """
     covariates = [
         *dict.fromkeys(covariates),
         *(c for c in columns if c.lower().startswith(COVARIATE_PREFIX) and c not in covariates),
     ]
-    outcomes = list(dict.fromkeys(outcomes)) or [
-        c for c in columns if c.lower().split("_")[0].rstrip("0123456789") in OUTCOME_HINTS
-    ]
+    outcomes = (
+        list(dict.fromkeys(outcomes))
+        or [c for c in columns if RESULT_COLUMN.fullmatch(c)]
+        or [c for c in columns if c.lower().split("_")[0].rstrip("0123456789") in OUTCOME_HINTS]
+    )
     missing = [c for c in outcomes + covariates if c not in columns]
     if missing:
         raise ValueError(f"column not in the CSV: {', '.join(missing)}")
     if not outcomes:
         raise ValueError("no outcome column found — name it `result` or pass --outcome")
-    factors = [
-        c for c in columns if c not in outcomes and c not in covariates and c.lower() != "run"
-    ]
+    numbering = next((c for c in columns if c.lower() == RUN_COLUMN), None)
+    factors = [c for c in columns if c != numbering and c not in outcomes and c not in covariates]
     if not factors:
         raise ValueError("no factor columns left after removing outcomes")
     return Columns(factors, outcomes, covariates)

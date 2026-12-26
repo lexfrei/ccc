@@ -20,6 +20,7 @@ import sys
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Final, NamedTuple
 
+from analyze import RESULT_COLUMN, RUN_COLUMN
 from arrays import TABLES, levels_per_column
 
 # Smallest first; the first array that fits wins.
@@ -67,6 +68,11 @@ def parse_spec(args: Iterable[str]) -> Factors:
             raise ValueError(
                 f"{name}: {COVARIATE_PREFIX!r} marks a covariate column in the "
                 "results CSV, so a factor cannot start with it — rename it"
+            )
+        if name.lower() == RUN_COLUMN or RESULT_COLUMN.fullmatch(name):
+            raise ValueError(
+                f"{name}: the results CSV uses this name for a column of its own, "
+                "so a factor cannot have it — rename it"
             )
         if len(set(levels)) != len(levels):
             raise ValueError(f"duplicate level in factor: {arg!r}")

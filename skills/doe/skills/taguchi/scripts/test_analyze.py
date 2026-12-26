@@ -798,6 +798,17 @@ def test_a_run_with_one_failed_repeat_is_described_as_such() -> None:
     assert "| a | 1: 21 | 2: 21 | 3: 21 | 0 |" in report
 
 
+def test_outcome_names_are_guessed_only_without_a_result_column() -> None:
+    named = classify(["run", "time_limit", "Result_1", "result_2", "latency"], [], [])
+    assert named == (["time_limit", "latency"], ["Result_1", "result_2"], [])
+    guessed = classify(["run", "os", "latency_1", "latency_2"], [], [])
+    assert guessed == (["os"], ["latency_1", "latency_2"], [])
+
+
+def test_only_one_column_numbers_the_runs() -> None:
+    assert classify(["run", "Run", "result"], [], []).factors == ["Run"]
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

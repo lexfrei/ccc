@@ -319,6 +319,27 @@ def test_a_contradicting_baseline_is_noticed_in_any_spelling() -> None:
             assert ("contradicts the setup" in describe(state)) == contradicts, (good, bad)
 
 
+def test_factors_named_like_outcomes_are_ranked_as_factors() -> None:
+    """Every name the analysis reads as an outcome when a sheet has no result column."""
+    from analyze import OUTCOME_HINTS
+
+    for hint in OUTCOME_HINTS:
+        if hint == "result":
+            continue
+        with tempfile.TemporaryDirectory() as store:
+            specs = [f"{hint}=5,10", f"{hint}_limit=1,2", "cache=warm,cold"]
+            state = create("hints", specs, "", 1, None, store)
+            for index, outcome in enumerate(("pass", "pass", "fail", "fail"), 1):
+                record(state, index, [outcome], [])
+            path = f"{store}/results.csv"
+            with open(path, "w") as handle:
+                handle.write(to_csv(state))
+            code, out, err = run_cli("analyze.py", path)
+            assert (code, err) == (0, ""), hint
+            assert "Binary outcome: 2 of 4 runs failed." in out, hint
+            assert f"every failure sits at **{hint}=10**" in out, hint
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
