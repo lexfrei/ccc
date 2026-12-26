@@ -429,6 +429,14 @@ def test_a_measurement_is_recorded_without_rounding() -> None:
             assert results(store) == [[recorded]] * 4
 
 
+def test_a_row_named_twice_runs_once_per_sweep() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        opened(store)
+        argv = ["flaky-lockfile", "--cmd", "true", "--store", store]
+        runner.main([*argv, "--only", "2", "--only", "1", "--only", "2"])
+        assert results(store) == [["pass"], ["pass"], [], []]
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

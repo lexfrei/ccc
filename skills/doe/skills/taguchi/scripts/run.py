@@ -157,7 +157,7 @@ def pending(
         unknown = [i for i in only if i not in runs]
         if unknown:
             raise ValueError(f"run(s) not in this array: {unknown}")
-        return list(only)
+        return list(dict.fromkeys(only))
     if redo:
         return runs
     return experiment.outstanding(state, repeats)
