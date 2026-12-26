@@ -255,11 +255,11 @@ def signal_to_noise(values: Sequence[float], goal: str) -> float:
     if goal == "minimize":
         if not any(values):
             raise ValueError("minimize S/N is undefined for a run whose every outcome is zero")
-        return -10 * math.log10(sum(v * v for v in values) / n)
+        return -10 * math.log10(sum(v * v for v in values) / n) + 0.0  # no "-0.00"
     if goal == "maximize":
         if any(v == 0 for v in values):
             raise ValueError("maximize S/N is undefined for a zero outcome")
-        return -10 * math.log10(sum(1 / (v * v) for v in values) / n)
+        return -10 * math.log10(sum(1 / (v * v) for v in values) / n) + 0.0
     if goal == "target":
         if n < 2:
             raise ValueError(

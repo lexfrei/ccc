@@ -489,6 +489,11 @@ def test_an_undefined_ratio_says_why() -> None:
     assert math.isclose(signal_to_noise([0.0, 2.0], "minimize"), -10 * math.log10(2))
 
 
+def test_a_ratio_of_zero_has_no_sign() -> None:
+    for goal in ("minimize", "maximize"):
+        assert math.copysign(1, signal_to_noise([1.0], goal)) == 1, goal
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):
