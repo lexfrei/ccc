@@ -531,16 +531,17 @@ def signal_table(
     return lines
 
 
-def noise_summary(per_run: Sequence[Sequence[float]]) -> str:
+def noise_summary(per_run: Sequence[Sequence[float]], goal: str | None) -> str:
     floor = noise_floor(per_run)
     if floor is None:
         return (
             "No repeats recorded, so there is no noise floor to compare "
             "deltas against — a small delta may be pure measurement noise.\n"
         )
-    return (
-        f"Noise floor: mean spread between repeats of the same run is "
-        f"{_num(floor)}. A delta below that separates nothing.\n"
+    return f"Noise floor: mean spread between repeats of the same run is {_num(floor)}. " + (
+        "It is in the unit of the outcome and the deltas below are in dB, so judge them by p.\n"
+        if goal
+        else "A delta below that separates nothing.\n"
     )
 
 
@@ -680,7 +681,7 @@ def analyze(
         else:
             unit = "mean outcome"
             scores = [sum(values) / len(values) for values in per_run]
-        lines.append(noise_summary(per_run))
+        lines.append(noise_summary(per_run, goal))
 
     tolerance = rounding(scores) + max(
         decibel_rounding(values, goal) if goal else rounding(values) for values in per_run

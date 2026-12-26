@@ -572,6 +572,24 @@ def test_a_covariate_without_any_effect_is_not_accused() -> None:
     assert "hole in the balance" not in report
 
 
+def test_a_doubled_outcome_is_not_put_below_the_noise_floor() -> None:
+    # By hand: repeats spread by 10 and 20, so the floor is 15, in the unit of the
+    # outcome. Doubling every outcome costs 20 * log10(2) = 6.02 dB in any unit.
+    rows = [{"k": "one", "y1": "100", "y2": "110"}, {"k": "two", "y1": "200", "y2": "220"}]
+    report = analyze(rows, ["k"], ["y1", "y2"], [], "minimize", None)
+    assert "Noise floor: mean spread between repeats of the same run is 15." in report
+    assert "| 6.0206 |" in report
+    assert "separates nothing" not in report
+
+
+def test_the_noise_floor_is_not_compared_with_decibels() -> None:
+    comparable = analyze(TARGET_SHEET, ["a", "b"], ["y1", "y2"], [], None, None)
+    assert "A delta below that separates nothing." in comparable
+    decibels = analyze(TARGET_SHEET, ["a", "b"], ["y1", "y2"], [], "minimize", None)
+    assert "A delta below that separates nothing." not in decibels
+    assert "the deltas below are in dB, so judge them by p" in decibels
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

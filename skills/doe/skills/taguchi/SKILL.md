@@ -203,7 +203,7 @@ For each factor, average the outcome over all runs at each level — the array's
 | Node | 1/2 fail | 1/2 fail | 0.00 |
 | Lockfile | 1/2 fail | 1/2 fail | 0.00 |
 
-With repeats, establish the noise floor before ranking: the typical spread between repeats of the same row. A Δ below that spread separates nothing — the factor stays unranked until more repeats say otherwise.
+With repeats, establish the noise floor before ranking: the typical spread between repeats of the same row. A Δ of level means below that spread separates nothing — the factor stays unranked until more repeats say otherwise.
 
 Rank factors by Δ. Reading the verdict:
 
