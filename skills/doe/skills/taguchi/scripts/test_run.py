@@ -388,6 +388,20 @@ def test_a_factor_name_with_a_dot_can_be_substituted() -> None:
     assert runner.substitute("t {x.y}", {"x.y": "1"}, False) == "t 1"
 
 
+def test_a_capture_that_measures_nothing_is_refused() -> None:
+    for pattern, text, message in (
+        (r"p95=(\d+)?", "p95=", "captured nothing"),
+        (r"p95=(\S+)", "p95=nan", "not a finite number"),
+        (r"p95=(\S+)", "p95=inf", "not a finite number"),
+    ):
+        try:
+            runner.extract(pattern, text)
+        except ValueError as error:
+            assert message in str(error), text
+            continue
+        raise AssertionError(f"read a measurement out of {text}")
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

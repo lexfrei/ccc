@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import errno
+import math
 import os
 import random
 import re
@@ -101,11 +102,16 @@ def extract(pattern: str, text: str) -> float | None:
     match = re.search(pattern, text)
     if not match:
         return None
-    group = match.group(1) if match.groups() else match.group(0)
+    group: str | None = match.group(1) if match.groups() else match.group(0)
+    if group is None:
+        raise ValueError("--metric matched, but its first group captured nothing")
     try:
-        return float(group)
+        value = float(group)
     except ValueError:
         raise ValueError(f"--metric captured {group!r}, which is not a number") from None
+    if not math.isfinite(value):
+        raise ValueError(f"--metric captured {group!r}, which is not a finite number")
+    return value
 
 
 def _text(stream: str | bytes | None) -> str:
