@@ -783,6 +783,19 @@ def test_input_that_cannot_be_read_is_refused() -> None:
         assert_not_judged(run_raw(stdin), "read the hook input")
 
 
+def test_a_missing_field_is_refused() -> None:
+    fields = json.loads(push_payload(tool_input={"command": "ls"}))
+    for name in ("tool_name", "hook_event_name", "tool_input"):
+        for renamed in ({}, {name: None}, {name: 7}, {f"{name}_v2": fields[name]}):
+            rest = {key: value for key, value in fields.items() if key != name}
+            result = run_raw(json.dumps({**rest, **renamed}).encode())
+            assert_not_judged(result, "read the hook input")
+            assert f": {name} is missing" in result[1], result
+    result = run_raw(push_payload(tool_input={"cmd": "ls"}))
+    assert_not_judged(result, "read the hook input")
+    assert "tool_input.command is missing" in result[1], result
+
+
 def test_unreadable_input_after_the_command_is_reported() -> None:
     after: dict[str, object] = {"hook_event_name": "PostToolUse"}
     for stdin in (
@@ -795,23 +808,17 @@ def test_unreadable_input_after_the_command_is_reported() -> None:
 
 def test_a_payload_the_guard_has_no_interest_in_is_silent() -> None:
     for stdin in (
-        b"{}",
-        push_payload(tool_name="Read", tool_input=["git push"]),
-        push_payload(tool_input=None),
-        push_payload(tool_input={}),
+        push_payload(tool_name="Read", tool_input=["git push"], hook_event_name=None),
         push_payload(tool_input={"command": "ls"}, cwd=7),
     ):
         assert run_raw(stdin) == (0, ""), stdin
 
 
-def test_an_unknown_event_is_read_as_post_tool_use() -> None:
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = make_repo(tmp)
-        commit(repo, LEAKY)
-        for event in (None, "", 7, "pretooluse"):
-            code, err = run_raw(push_payload(hook_event_name=event, cwd=repo))
-            assert code == 2, event
-            assert "blocked this command" not in err, event
+def test_an_unknown_event_is_refused() -> None:
+    for event in ("", "pretooluse", "posttooluse", "PostToolUse ", "PreToolUseX"):
+        result = run_raw(push_payload(hook_event_name=event, tool_input={"command": "ls"}))
+        assert_not_judged(result, "read the hook input")
+        assert "hook_event_name is missing or unknown" in result[1], result
 
 
 def test_a_missing_cwd_means_the_current_directory() -> None:

@@ -18,7 +18,7 @@ Three decisions keep it quiet in the right places.
 
 When the guard cannot judge a command, it refuses it instead of letting it through. There are three such cases.
 
-- The hook input cannot be read: it is not JSON, or a field the guard needs has the wrong type. The guard then does not know what the command is, so it refuses any Bash call, not only a push. Only a bad `cwd` is different: it matters for the commands the guard has to judge. If Claude Code changes its hook input format in such a way, every Bash call is refused until the plugin is updated or disabled.
+- The hook input cannot be read: it is not JSON, or a field the guard needs (`tool_name`, `hook_event_name`, `tool_input`, `tool_input.command`) is missing or has the wrong type, or the event is neither `PreToolUse` nor `PostToolUse`. The guard then does not know what the command is, so it refuses any Bash call, not only a push. Only a bad `cwd` is different: it matters for the commands the guard has to judge. If Claude Code changes its hook input format in such a way, every Bash call is refused until the plugin is updated or disabled.
 - `git` cannot be started, runs longer than 10 seconds, or fails with an error, while the command is one the guard has to judge. Other commands never get as far as calling `git`, so they run as usual. A directory without a repository, a repository without commits, and a missing `origin` or `user.email` are normal answers, not failures.
 - The hook itself fails or runs out of its 15 seconds. The `PreToolUse` hook sets `onFailure` to `block`, which needs Claude Code v2.1.295 or later; before that version such a failure lets the command run. This also covers a missing `python3`: every Bash call is refused until it is installed.
 

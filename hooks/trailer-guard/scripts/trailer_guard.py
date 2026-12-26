@@ -576,19 +576,24 @@ def read_request() -> Request | None:
         raise MalformedPayloadError("it is not valid JSON") from error
     if not isinstance(payload, dict):
         raise MalformedPayloadError("it is not a JSON object")
+    tool_name: object = payload.get("tool_name")
     event: object = payload.get("hook_event_name")
     before = event != "PostToolUse"
-    if payload.get("tool_name") != "Bash":
+    if not isinstance(tool_name, str):
+        raise MalformedPayloadError("tool_name is missing or not a string", before)
+    if tool_name != "Bash":
         return None
-    tool_input: object = payload.get("tool_input") or {}
+    if event not in ("PreToolUse", "PostToolUse"):
+        raise MalformedPayloadError("hook_event_name is missing or unknown")
+    tool_input: object = payload.get("tool_input")
     if not isinstance(tool_input, dict):
-        raise MalformedPayloadError("tool_input is not a JSON object", before)
-    command: object = tool_input.get("command", "")
+        raise MalformedPayloadError("tool_input is missing or not a JSON object", before)
+    command: object = tool_input.get("command")
     if not isinstance(command, str):
-        raise MalformedPayloadError("tool_input.command is not a string", before)
+        raise MalformedPayloadError("tool_input.command is missing or not a string", before)
     return Request(
         command=command,
-        before=event == "PreToolUse",
+        before=before,
         cwd=usable_path(payload.get("cwd")),
     )
 
