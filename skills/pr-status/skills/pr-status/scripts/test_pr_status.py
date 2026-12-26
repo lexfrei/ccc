@@ -2213,6 +2213,21 @@ class Refs(unittest.TestCase):
             ):
                 pr_status.gh("api", "orgs/o/teams/t/members")
 
+    def test_a_gh_that_cannot_be_run_ends_the_run_with_one_message(self) -> None:
+        for reason in (FileNotFoundError(2, "No such file"), PermissionError(13, "Not allowed")):
+            for argv in (["o/r#1", "o/r#2"], ["--repo", "o/r"], []):
+                with (
+                    self.subTest(reason=reason, argv=argv),
+                    mock.patch.object(subprocess, "run", side_effect=reason),
+                    mock.patch.object(sys, "argv", ["pr_status.py", *argv]),
+                    self.assertRaises(SystemExit) as exit_,
+                ):
+                    pr_status.main()
+                self.assertEqual(
+                    exit_.exception.code,
+                    f"pr_status.py: error: cannot run gh, the GitHub CLI: {reason}",
+                )
+
     def test_gh_is_pinned_to_the_host_urls_are_checked_against(self) -> None:
         with mock.patch.object(
             subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")

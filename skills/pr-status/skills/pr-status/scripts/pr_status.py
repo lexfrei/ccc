@@ -745,7 +745,11 @@ def parse_ref(ref: str, default_repo: str | None) -> tuple[str, int]:
 def gh(*args: str) -> str:
     # pinned explicitly: unset, gh would fall back to the only host in its config, not github.com
     env = dict(os.environ, GH_HOST=gh_host())
-    r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, env=env)
+    except OSError as e:
+        # no other call can do better, so the run ends here instead of in one error row per PR
+        sys.exit(f"pr_status.py: error: cannot run gh, the GitHub CLI: {e}")
     if r.returncode != 0:
         detail = r.stderr.strip() or f"gh {' '.join(args)} failed"
         with contextlib.suppress(ValueError, KeyError, TypeError):
