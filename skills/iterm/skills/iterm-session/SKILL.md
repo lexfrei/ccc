@@ -65,6 +65,12 @@ Include only the context needed to execute:
 
 Do not put credentials in the prompt or command. The brief reaches the `claude` command line and remains visible in process arguments. Keep user-supplied quotes, shell metacharacters and newlines literal through the launcher; do not interpolate them into a shell script yourself.
 
+## Sessions nobody sits in front of
+
+Pass `--unattended` when no person will be watching the new tab, as with a worker led by another session. It sets `CCC_UNATTENDED=1` through the `env` setting of the launched session, so the marker reaches the session and the teammates it spawns in split panes. The flag itself changes no permissions. Leave it out when the user intends to work in the tab.
+
+A prompt that still opens sends no message to anyone; `/iterm:session-watch` finds it and answers it.
+
 ## Launch and verify
 
 ```bash

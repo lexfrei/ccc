@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 
 
 DEFAULT_MODEL: str = "claude-opus-5-5"
+# An exported variable would not reach teammates, which start in their own terminals.
+UNATTENDED_SETTINGS: str = '{"env":{"CCC_UNATTENDED":"1"}}'
 
 
 class Launched(TypedDict):
@@ -44,7 +46,15 @@ class Snapshot(TypedDict):
     windows: list[WindowInfo]
 
 
-def build_command(repo: str, name: str, model: str, worktree: str, prompt_file: str) -> str:
+def build_command(
+    repo: str,
+    name: str,
+    model: str,
+    worktree: str,
+    prompt_file: str,
+    *,
+    unattended: bool = False,
+) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", worktree):
         raise ValueError(
             "--worktree must be a short slug of 1-64 ASCII letters, digits, "
@@ -58,9 +68,16 @@ def build_command(repo: str, name: str, model: str, worktree: str, prompt_file: 
     if "!" in prompt_file:
         raise ValueError("prompt file path must not contain '!': history expansion in bash 3.2")
     # Fresh ptys can truncate long typed lines; only the prompt path is typed.
-    launch = shlex.join(["claude", "--name", name, "--model", model, "--worktree", worktree, "--"])
+    argv = ["claude", "--name", name, "--model", model, "--worktree", worktree]
+    if unattended:
+        argv += ["--settings", UNATTENDED_SETTINGS]
     command = (
-        shlex.join(["cd", repo]) + " && " + launch + ' "$(cat -- ' + shlex.quote(prompt_file) + ')"'
+        shlex.join(["cd", repo])
+        + " && "
+        + shlex.join([*argv, "--"])
+        + ' "$(cat -- '
+        + shlex.quote(prompt_file)
+        + ')"'
     )
     if len(command.encode("utf-8")) >= 1024:
         raise ValueError("typed command must be shorter than 1024 bytes")
@@ -135,6 +152,11 @@ def main() -> None:
     for flag in ("repo", "name", "worktree", "prompt-file", "window"):
         start.add_argument("--" + flag, required=True)
     start.add_argument("--model", default=DEFAULT_MODEL)
+    start.add_argument(
+        "--unattended",
+        action="store_true",
+        help="mark the session as one where nobody is there to answer a prompt",
+    )
     start.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     command = ""
@@ -163,7 +185,14 @@ def main() -> None:
             parser.error("--repo must be the main checkout root")
         prompt_file = Path(args.prompt_file).expanduser().resolve()
         prompt_file.read_text(encoding="utf-8")  # Validate the brief before opening a terminal.
-        command = build_command(str(repo), args.name, args.model, args.worktree, str(prompt_file))
+        command = build_command(
+            str(repo),
+            args.name,
+            args.model,
+            args.worktree,
+            str(prompt_file),
+            unattended=args.unattended,
+        )
         if args.dry_run:
             print(json.dumps({"window": args.window, "command": command}, ensure_ascii=False))
             return

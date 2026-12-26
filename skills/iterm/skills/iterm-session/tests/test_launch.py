@@ -94,6 +94,56 @@ class LaunchTests(unittest.TestCase):
                 ),
             )
 
+    def test_unattended_passes_the_marker_through_settings(self) -> None:
+        plain, marked = (
+            launch.build_command("/repo", "task", "opus", "fix-1", "/brief", unattended=unattended)
+            for unattended in (False, True)
+        )
+        self.assertNotIn("CCC_UNATTENDED", plain)
+        argv = shlex.split(marked.split(" && ", 1)[1])
+        self.assertEqual(
+            argv[:-1],
+            [
+                "claude",
+                "--name",
+                "task",
+                "--model",
+                "opus",
+                "--worktree",
+                "fix-1",
+                "--settings",
+                '{"env":{"CCC_UNATTENDED":"1"}}',
+                "--",
+            ],
+        )
+        self.assertEqual(argv[-1], "$(cat -- /brief)")
+
+    def test_unattended_flag_reaches_the_command(self) -> None:
+        args = [
+            *("launch.py", "start", "--repo", "/repo", "--name", "task"),
+            *("--worktree", "fix-1", "--prompt-file", "/brief"),
+            *("--window", "new", "--dry-run", "--unattended"),
+        ]
+        git_answers = ["/repo\n", "/repo/.git\n", "/repo/.git\n"]
+        with (
+            patch("sys.argv", args),
+            patch.object(subprocess, "check_output", side_effect=git_answers),
+            patch.object(Path, "read_text", return_value="task"),
+            patch("sys.stdout", new_callable=io.StringIO) as stdout,
+        ):
+            launch.main()
+        self.assertEqual(
+            json.loads(stdout.getvalue())["command"],
+            launch.build_command(
+                "/repo",
+                "task",
+                launch.DEFAULT_MODEL,
+                "fix-1",
+                "/brief",
+                unattended=True,
+            ),
+        )
+
     def test_worktree_requires_safe_short_slug(self) -> None:
         for value in (
             "/repo/worktree",

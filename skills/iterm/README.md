@@ -42,6 +42,8 @@ python3 skills/wake-up-neo/scripts/test_find_sessions.py
 
 Invoke with `/iterm:iterm-session`, or ask to start a task in a new iTerm session. The skill launches an independent interactive Claude Code process in a new tab, with an explicit model, repository root, worktree and task brief. It groups tabs by work track and does not substitute a child session for an in-process agent or teammate.
 
+`--unattended` marks a session nobody will sit in front of: it sets `CCC_UNATTENDED=1` through the session's `env` setting, which reaches the session and the teammates it spawns in split panes.
+
 The launcher can inspect existing windows or print a launch command without starting anything:
 
 ```bash
