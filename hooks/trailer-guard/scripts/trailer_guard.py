@@ -45,53 +45,65 @@ upstream base carries trailers). The Claude-Session check applies everywhere:
 a session URL is never valid in a commit message.
 """
 
+from __future__ import annotations
+
 import json
+import os
 import re
 import subprocess
 import sys
+from typing import Final, NamedTuple
 
-TRAILER = "Signed-off-by"
+TRAILER: Final[str] = "Signed-off-by"
 # Enough history to tell a sign-off repository from a repository that never
 # signs off, cheap enough to run after every command that writes history.
-BASE_SCAN = 20
+BASE_SCAN: Final[int] = 20
 # Per-branch override of the base: `git config branch.<name>.trailerGuardBase
 # <revision>`. Repo-wide would fit one layer of a stack only, and set to the
 # parent it would silence the guard on the parent itself.
-OVERRIDE_KEY = "trailerGuardBase"
+OVERRIDE_KEY: Final[str] = "trailerGuardBase"
 
-SESSION_RE = re.compile(r"claude-session", re.IGNORECASE)
+SESSION_RE: Final[re.Pattern[str]] = re.compile(r"claude-session", re.IGNORECASE)
 # Publishing is decided on what the line runs, not on what it mentions. The
 # text zones come out first: a heredoc body, and any quoted argument holding
 # more than one word. A quoted single word is an argument, not prose, so it
 # stays (`git "push"` is a push).
-HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)(\w+)\1\n(.*?)(?:\n\s*\2\b|\Z)", re.DOTALL)
+HEREDOC_RE: Final[re.Pattern[str]] = re.compile(
+    r"<<-?\s*(['\"]?)(\w+)\1\n(.*?)(?:\n\s*\2\b|\Z)", re.DOTALL
+)
 # A heredoc body is pulled out under a placeholder rather than dropped: it
 # spans newlines, which the line is cut on, and `bash <<EOF` runs what it
 # holds exactly as `bash -c` does.
-BODY_MARK = "\x00%d\x00"
-BODY_MARK_RE = re.compile(r"\x00(\d+)\x00")
-SEGMENT_RE = re.compile(r"[|;&\n]+")
-QUOTE_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+BODY_MARK: Final[str] = "\x00%d\x00"
+BODY_MARK_RE: Final[re.Pattern[str]] = re.compile(r"\x00(\d+)\x00")
+SEGMENT_RE: Final[re.Pattern[str]] = re.compile(r"[|;&\n]+")
+QUOTE_RE: Final[re.Pattern[str]] = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 # A quoted argument is read as a command again only where the line runs one.
-SHELL_RE = re.compile(r"\b(?:ba|z|da|k|mk|pdk|t?c|a)?sh\b|\bfish\b|\beval\b|\bssh\b")
+SHELL_RE: Final[re.Pattern[str]] = re.compile(
+    r"\b(?:ba|z|da|k|mk|pdk|t?c|a)?sh\b|\bfish\b|\beval\b|\bssh\b"
+)
 # Command substitution runs whatever holds it, so a double-quoted body that
 # contains one is code. Single quotes suppress it, and `'$(git push)'` really
 # is a literal.
-SUBST_RE = re.compile(r"\$\(|`")
+SUBST_RE: Final[re.Pattern[str]] = re.compile(r"\$\(|`")
 # Only git's own global options may sit between `git` and its subcommand, so a
 # value handed to an option (`git log --grep push`) is not read as one.
 # The long options that take their value as the next argument have to be
 # named: without them the value ends the run of options and the verb is no
 # longer adjacent to `git`. --exec-path is not one of them, it prints a path
 # and exits unless given with =.
-GIT_VALUE_OPT = r"--(?:git-dir|work-tree|namespace|attr-source|config-env)"
-GIT_GLOBAL = (r"(?:\s+(?:-[cC]\s+\S+|" + GIT_VALUE_OPT + r"\s+\S+"
-              r"|--[\w-]+(?:=\S*)?|-\w))*")
+GIT_VALUE_OPT: Final[str] = r"--(?:git-dir|work-tree|namespace|attr-source|config-env)"
+GIT_GLOBAL: Final[str] = (
+    r"(?:\s+(?:-[cC]\s+\S+|" + GIT_VALUE_OPT + r"\s+\S+"
+    r"|--[\w-]+(?:=\S*)?|-\w))*"
+)
 # Native-stack commands that publish every branch of the stack; sync does so
 # with --force-with-lease and is the main push path of a stack, and link pushes
 # each branch it is handed before looking up its PR. `gh stack rebase` is local
 # and is the stack's repair step.
-STACK_PUBLISH_RE = re.compile(r"\bgh\s+stack\s+(submit|sync|push|merge|link)\b")
+STACK_PUBLISH_RE: Final[re.Pattern[str]] = re.compile(
+    r"\bgh\s+stack\s+(submit|sync|push|merge|link)\b"
+)
 # The ways a commit message leaves this machine: send-pack is the plumbing
 # under push, imap-send uploads the mailbox to an IMAP server, subtree push
 # splits and pushes the result with the original messages, and the svn and p4
@@ -100,7 +112,7 @@ STACK_PUBLISH_RE = re.compile(r"\bgh\s+stack\s+(submit|sync|push|merge|link)\b")
 # anywhere; `git lfs push` is absent too, it uploads blobs rather than commits,
 # so no trailer of yours travels with it.
 # STACK_PUBLISH_RE is reused as an alternative here, so both stay in step.
-PUBLISH_RE = re.compile(
+PUBLISH_RE: Final[re.Pattern[str]] = re.compile(
     r"\bgit\b" + GIT_GLOBAL + r"\s+(push|send-email|send-pack|imap-send"
     r"|subtree\s+push|svn\s+(?:dcommit|set-tree)|p4\s+submit)\b|"
     r"\bgh\s+pr\s+(create|ready|merge)\b|" + STACK_PUBLISH_RE.pattern
@@ -115,20 +127,62 @@ PUBLISH_RE = re.compile(
 # so PUBLISH_RE is reused as an alternative here and the two stay in step;
 # `gh stack rebase` is the stack's repair step and its result has to be seen.
 # The verb has to sit where a git subcommand sits, as it does for publishing.
-LOCAL_RE = re.compile(
+LOCAL_RE: Final[re.Pattern[str]] = re.compile(
     r"\bgit\b" + GIT_GLOBAL + r"\s+(commit|merge|rebase|cherry-pick|revert|am"
     r"|reset|checkout|switch|pull|filter-branch)\b|"
     r"\bgh\s+stack\s+rebase\b|" + PUBLISH_RE.pattern
 )
 
 
-def strip_text(segment):
-    """The segment without its quoted prose, and that prose separately."""
-    texts = []
+class MalformedPayloadError(Exception):
+    """The payload is JSON, but not of the shape a hook receives."""
 
-    def quoted(match):
+
+class Request(NamedTuple):
+    """The part of a Bash hook payload the guard reads."""
+
+    command: str
+    before: bool
+    # None when the payload holds something that cannot be a path. That is an
+    # error only for a command the guard has to look into a repository for.
+    cwd: str | None
+
+
+class Tip(NamedTuple):
+    sha: str
+    branches: list[str]
+
+
+class Layer(NamedTuple):
+    lower: str
+    upper: str
+    # None for the layer the current branch owns.
+    owner: str | None
+
+
+class Partition(NamedTuple):
+    # Nearest first, never empty.
+    layers: list[Layer]
+    signs_off_base: str
+
+
+class Commit(NamedTuple):
+    header: str
+    body: str
+
+
+class Defects(NamedTuple):
+    unsigned: list[str]
+    session: list[str]
+
+
+def strip_text(segment: str) -> tuple[str, list[str]]:
+    """The segment without its quoted prose, and that prose separately."""
+    texts: list[str] = []
+
+    def quoted(match: re.Match[str]) -> str:
         single = match.group(1) is not None
-        body = match.group(1) if single else match.group(2)
+        body: str = match.group(1) if single else match.group(2)
         if body and not re.search(r"\s", body):
             return body
         if not single and SUBST_RE.search(body):
@@ -139,18 +193,17 @@ def strip_text(segment):
     return QUOTE_RE.sub(quoted, segment), texts
 
 
-def invokes(command, pattern):
+def invokes(command: str, pattern: re.Pattern[str]) -> bool:
     """Whether the line actually runs a command the pattern describes."""
-    bodies = []
+    bodies: list[str] = []
 
-    def park(match):
+    def park(match: re.Match[str]) -> str:
         bodies.append(match.group(3))
         return " " + BODY_MARK % (len(bodies) - 1) + " "
 
     for segment in SEGMENT_RE.split(HEREDOC_RE.sub(park, command)):
         code, texts = strip_text(segment)
-        texts = [BODY_MARK_RE.sub(lambda mark: bodies[int(mark.group(1))], text)
-                 for text in texts]
+        texts = [BODY_MARK_RE.sub(lambda mark: bodies[int(mark.group(1))], text) for text in texts]
         texts += [bodies[int(index)] for index in BODY_MARK_RE.findall(code)]
         code = BODY_MARK_RE.sub(" ", code)
         if pattern.search(code):
@@ -160,10 +213,10 @@ def invokes(command, pattern):
     return False
 
 
-def git(args, cwd):
+def git(args: list[str], cwd: str) -> str | None:
     try:
         done = subprocess.run(
-            ["git", "-C", cwd] + args,
+            ["git", "-C", cwd, *args],
             capture_output=True,
             text=True,
             timeout=10,
@@ -175,7 +228,7 @@ def git(args, cwd):
     return done.stdout.strip()
 
 
-def integration_fork(cwd):
+def integration_fork(cwd: str) -> str | None:
     """Where this branch left the integration branch, or None.
 
     Deliberately NOT `@{upstream}`: a branch tracks itself on the remote, so a
@@ -203,7 +256,7 @@ def integration_fork(cwd):
     return merge_base
 
 
-def override(cwd):
+def override(cwd: str) -> tuple[str, str] | None:
     """(merge-base with the configured revision, its name), or None.
 
     A value that does not resolve, or shares no history with HEAD, is ignored
@@ -219,7 +272,7 @@ def override(cwd):
     return (merge_base, value) if merge_base else None
 
 
-def local_tips(cwd):
+def local_tips(cwd: str) -> dict[str, list[str]]:
     """{commit: [local branch names]} for every local branch tip.
 
     Read from the ref store, not from `%D`: `--decorate-refs` does not reach
@@ -231,7 +284,7 @@ def local_tips(cwd):
     a decoration list cannot be split on one.
     """
     raw = git(["for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads/"], cwd)
-    tips = {}
+    tips: dict[str, list[str]] = {}
     for record in (raw or "").splitlines():
         sha, _, name = record.partition(" ")
         if sha and name:
@@ -239,13 +292,13 @@ def local_tips(cwd):
     return tips
 
 
-def published(cwd, sha):
+def published(cwd: str, sha: str) -> bool:
     """Whether some remote-tracking ref already contains this commit."""
     return bool(git(["for-each-ref", "--count=1", "--contains", sha, "refs/remotes/"], cwd))
 
 
-def first_parent_line(cwd, fork):
-    """[(sha, [local branch names])] from HEAD down to (excluding) the fork.
+def first_parent_line(cwd: str, fork: str) -> list[Tip]:
+    """The commits from HEAD down to (excluding) the fork, with the local branches at each.
 
     Only local branches carry ownership: a tag says nothing about it, and a
     remote-tracking ref is the `@{upstream}` hazard again. Branches above HEAD
@@ -253,11 +306,11 @@ def first_parent_line(cwd, fork):
     """
     raw = git(["log", "--first-parent", "--format=%H", f"{fork}..HEAD"], cwd)
     tips = local_tips(cwd)
-    return [(sha, tips.get(sha, [])) for sha in (raw or "").splitlines()]
+    return [Tip(sha, tips.get(sha, [])) for sha in (raw or "").splitlines()]
 
 
-def layers(cwd):
-    """Partition of this branch's history into [(lower, upper, owner)], nearest first.
+def partition_history(cwd: str) -> Partition | None:
+    """This branch's history cut into layers, or None when there is nothing to judge.
 
     The first entry is this branch's own layer: from the nearest local branch
     tip on the first-parent line (or the configured override) up to HEAD. Each
@@ -268,8 +321,6 @@ def layers(cwd):
     A branch whose tip is HEAD is not a parent: a parent lies strictly below.
     Otherwise a fresh layer and a backup branch at HEAD would each treat the
     other as the base and both would go quiet.
-
-    Returns (layers, signs_off_base); ([], None) when there is nothing to judge.
     """
     head = git(["rev-parse", "HEAD"], cwd)
     fork = integration_fork(cwd)
@@ -278,33 +329,34 @@ def layers(cwd):
     if forced:
         base, name = forced
         if base == head:
-            return [], None
+            return None
         if not fork:
-            return [(base, "HEAD", None)], base
+            return Partition([Layer(base, "HEAD", None)], base)
     elif not fork:
-        return [], None
+        return None
 
     line = first_parent_line(cwd, fork)
-    boundaries = [(sha, names) for sha, names in line[1:] if names]
+    boundaries = [tip for tip in line[1:] if tip.branches]
     if forced:
         # The override is this layer's base whatever the line says; branches
         # beneath it keep their attribution, anything else is dropped.
         base, name = forced
-        position = {sha: index for index, (sha, _) in enumerate(line)}
+        position = {tip.sha: index for index, tip in enumerate(line)}
         at = position.get(base)
-        beneath = [(sha, names) for sha, names in boundaries if at is not None and position[sha] > at]
-        boundaries = [] if base == fork else [(base, [name])] + beneath
+        beneath = [tip for tip in boundaries if at is not None and position[tip.sha] > at]
+        boundaries = [] if base == fork else [Tip(base, [name]), *beneath]
 
-    out = []
-    upper, owner = "HEAD", None
+    out: list[Layer] = []
+    upper = "HEAD"
+    owner: str | None = None
     for sha, names in boundaries:
-        out.append((sha, upper, owner))
+        out.append(Layer(sha, upper, owner))
         upper, owner = sha, ", ".join(names)
-    out.append((fork, upper, owner))
-    return out, fork
+    out.append(Layer(fork, upper, owner))
+    return Partition(out, fork)
 
 
-def signs_off(root, base):
+def signs_off(root: str, base: str) -> bool:
     """Whether the integration history carries sign-offs at all.
 
     Plain -N bounds the traversal itself; -N with --grep bounds only the
@@ -312,51 +364,52 @@ def signs_off(root, base):
     the trailer check happens here instead.
     """
     recent = git(["log", "--no-merges", f"-{BASE_SCAN}", "--format=%B", base], root)
-    return bool(recent) and TRAILER in recent
+    return recent is not None and TRAILER in recent
 
 
-def own_commits(root, lower, upper, me):
-    """[(short-sha + subject, full body)] for this author's commits in the layer."""
-    raw = git(["log", "--no-merges", "--format=%x1e%h %s%x1f%ae%x1f%B", f"{lower}..{upper}"], root)
+def own_commits(root: str, layer: Layer, me: str) -> list[Commit]:
+    """This author's commits in the layer; a header is the short sha and the subject."""
+    raw = git(
+        ["log", "--no-merges", "--format=%x1e%h %s%x1f%ae%x1f%B", f"{layer.lower}..{layer.upper}"],
+        root,
+    )
     if not raw:
         return []
-    out = []
+    out: list[Commit] = []
     for record in raw.split("\x1e"):
         if record.count("\x1f") < 2:
             continue
         header, email, body = record.split("\x1f", 2)
         if me and email.strip().lower() != me.lower():
             continue
-        out.append((header.strip(), body))
+        out.append(Commit(header.strip(), body))
     return out
 
 
-def repair_recipe(base, me):
+def repair_recipe(base: str, me: str) -> str:
     fix = (
-        "git log -1 --format=%B | "
-        'sed -e "/^Claude-Session:/d" | '
-        "git commit --amend --signoff -F -"
+        'git log -1 --format=%B | sed -e "/^Claude-Session:/d" | git commit --amend --signoff -F -'
     )
     if me:
         fix = f'if [ "$(git log -1 --format=%ae)" = "{me}" ]; then {fix}; fi'
     return f"git rebase {base} --exec '{fix}'"
 
 
-def plural(count, singular, plural_form):
+def plural(count: int, singular: str, plural_form: str) -> str:
     return singular if count == 1 else plural_form
 
 
-def defects(root, lower, upper, me, dco):
-    """(unsigned, session) headers for this author's commits in the layer."""
-    mine = own_commits(root, lower, upper, me)
+def defects(root: str, layer: Layer, me: str, dco: bool) -> Defects:
+    """Headers of the defective ones among this author's commits in the layer."""
+    mine = own_commits(root, layer, me)
     unsigned = [header for header, body in mine if TRAILER not in body] if dco else []
     session = [header for header, body in mine if SESSION_RE.search(body)]
-    return unsigned, session
+    return Defects(unsigned, session)
 
 
-def own_layer_reports(root, base, me, dco, hint):
-    unsigned, session = defects(root, base, "HEAD", me, dco)
-    reports = []
+def own_layer_reports(root: str, layer: Layer, me: str, dco: bool, hint: str) -> list[str]:
+    unsigned, session = defects(root, layer, me, dco)
+    reports: list[str] = []
     if unsigned:
         count = len(unsigned)
         reports.append(
@@ -375,25 +428,26 @@ def own_layer_reports(root, base, me, dco, hint):
     if reports:
         scope = (
             f"only commits authored as {me}; other authors' commits pass through untouched"
-            if me else "every commit in the range, since no user.email is configured here"
+            if me
+            else "every commit in the range, since no user.email is configured here"
         )
         reports.append(
-            f"Repair recipe, rewriting {scope}:\n{repair_recipe(base, me)}\n"
+            f"Repair recipe, rewriting {scope}:\n{repair_recipe(layer.lower, me)}\n"
             "Rewritten commits are re-signed only when `commit.gpgsign` is set or "
             "`--gpg-sign` is passed." + hint
         )
     return reports
 
 
-def lower_layer_report(root, lower, upper, owner, me, dco):
+def lower_layer_report(root: str, layer: Layer, me: str, dco: bool) -> str | None:
     """Defects beneath this branch, attributed to the branch that owns them.
 
     No recipe: a rebase from here would rewrite that branch's commits inside
     this one and the two would diverge. The guard on that branch prints the
     recipe for exactly these commits.
     """
-    unsigned, session = defects(root, lower, upper, me, dco)
-    tagged = {}
+    unsigned, session = defects(root, layer, me, dco)
+    tagged: dict[str, list[str]] = {}
     for header in unsigned:
         tagged.setdefault(header, []).append(f"no {TRAILER}")
     for header in session:
@@ -404,33 +458,36 @@ def lower_layer_report(root, lower, upper, owner, me, dco):
     lines = [f"{header} ({'; '.join(why)})" for header, why in tagged.items()]
     return (
         f"Trailer guard: {count} defective {plural(count, 'commit', 'commits')} "
-        f"below this branch {plural(count, 'belongs', 'belong')} to `{owner}`.\n" + "\n".join(lines) + "\n"
-        f"Switch to `{owner}` and repair there (the guard prints the recipe), then rebase the "
-        "branches above it (`gh stack rebase`, or `git rebase --onto`)."
+        f"below this branch {plural(count, 'belongs', 'belong')} to `{layer.owner}`.\n"
+        + "\n".join(lines)
+        + "\n"
+        f"Switch to `{layer.owner}` and repair there (the guard prints the recipe), then rebase "
+        "the branches above it (`gh stack rebase`, or `git rebase --onto`)."
     )
 
 
-def reports_for(root, whole_stack, publishing):
+def reports_for(root: str, whole_stack: bool, publishing: bool) -> list[str]:
     me = git(["config", "user.email"], root) or ""
-    partition, dco_base = layers(root)
-    if not partition:
+    partition = partition_history(root)
+    if partition is None:
         return []
-    dco = signs_off(root, dco_base)
+    dco = signs_off(root, partition.signs_off_base)
 
     hint = ""
-    if whole_stack and len(partition) == 1:
+    if whole_stack and len(partition.layers) == 1:
         branch = git(["symbolic-ref", "--short", "--quiet", "HEAD"], root) or "<branch>"
         hint = (
             "\nNo local branch lies beneath this one, so the whole range counts as this branch. "
             "If it sits on another branch, rebase onto that branch first (`gh stack rebase` or "
-            f"`git rebase <parent>`), or record it: `git config branch.{branch}.{OVERRIDE_KEY} <parent>`."
+            "`git rebase <parent>`), or record it: "
+            f"`git config branch.{branch}.{OVERRIDE_KEY} <parent>`."
         )
-    reports = own_layer_reports(root, partition[0][0], me, dco, hint)
+    reports = own_layer_reports(root, partition.layers[0], me, dco, hint)
     if not publishing:
         # Nothing leaves the machine, so a layer this branch does not own is not
         # this command's business; the guard on that branch reports it.
         return reports
-    for lower, upper, owner in partition[1:]:
+    for layer in partition.layers[1:]:
         # A push carries the whole ancestry, so a layer that is on no remote yet
         # is published by it and has to be judged here. One that is already
         # there gains nothing from this push, and holding the branch for a
@@ -439,44 +496,77 @@ def reports_for(root, whole_stack, publishing):
         # every layer below a published one is an ancestor of it and published
         # too: stop rather than ask again. A stack-wide command re-pushes every
         # layer and skips none.
-        if not whole_stack and published(root, upper):
+        if not whole_stack and published(root, layer.upper):
             break
-        report = lower_layer_report(root, lower, upper, owner, me, dco)
+        report = lower_layer_report(root, layer, me, dco)
         if report:
             reports.append(report)
     return reports
 
 
-def main():
+def usable_path(value: object) -> str | None:
+    if not isinstance(value, str) or "\0" in value:
+        return None
     try:
-        payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        return 0
+        os.fsencode(value)
+    except UnicodeEncodeError:
+        return None
+    return value
 
+
+def read_request() -> Request | None:
+    """The request on stdin, or None when there is nothing for the guard to read."""
+    try:
+        payload: object = json.load(sys.stdin)
+    except ValueError:
+        return None
+    except RecursionError as error:
+        raise MalformedPayloadError("the payload is nested too deeply") from error
+    if not isinstance(payload, dict):
+        raise MalformedPayloadError("the payload is not a JSON object")
     if payload.get("tool_name") != "Bash":
-        return 0
-    command = (payload.get("tool_input") or {}).get("command", "")
-    event = payload.get("hook_event_name") or "PostToolUse"
+        return None
+    tool_input: object = payload.get("tool_input") or {}
+    if not isinstance(tool_input, dict):
+        raise MalformedPayloadError("tool_input is not a JSON object")
+    command: object = tool_input.get("command", "")
+    if not isinstance(command, str):
+        raise MalformedPayloadError("tool_input.command is not a string")
+    return Request(
+        command=command,
+        before=payload.get("hook_event_name") == "PreToolUse",
+        cwd=usable_path(payload.get("cwd") or "."),
+    )
 
-    whole_stack = publishing = False
-    if event == "PreToolUse":
-        if not invokes(command, PUBLISH_RE):
-            return 0
-        publishing = True
-        whole_stack = invokes(command, STACK_PUBLISH_RE)
-    elif not invokes(command, LOCAL_RE):
-        return 0
 
-    cwd = payload.get("cwd") or "."
-    root = git(["rev-parse", "--show-toplevel"], cwd)
+def report_malformed(reason: str) -> int:
+    print(f"trailer-guard could not read the hook input: {reason}", file=sys.stderr)
+    # Shown to the user without blocking the command, unlike exit code 2.
+    return 1
+
+
+def main() -> int:
+    try:
+        request = read_request()
+    except MalformedPayloadError as error:
+        return report_malformed(str(error))
+    if request is None:
+        return 0
+    if not invokes(request.command, PUBLISH_RE if request.before else LOCAL_RE):
+        return 0
+    if request.cwd is None:
+        return report_malformed("cwd is not a usable path")
+
+    whole_stack = request.before and invokes(request.command, STACK_PUBLISH_RE)
+    root = git(["rev-parse", "--show-toplevel"], request.cwd)
     if not root:
         return 0
 
-    reports = reports_for(root, whole_stack, publishing)
+    reports = reports_for(root, whole_stack, request.before)
     if not reports:
         return 0
 
-    if event == "PreToolUse":
+    if request.before:
         what = "the stack" if whole_stack else "the branch"
         reports.insert(
             0,

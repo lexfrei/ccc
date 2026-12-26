@@ -16,6 +16,8 @@ Three decisions keep it quiet in the right places.
 - The sign-off check speaks up only when the upstream base already carries `Signed-off-by` trailers. The `Claude-Session` check applies everywhere, since a session URL is never valid in a commit message.
 - The branch is judged against its base, never against `@{upstream}`. A branch tracks itself on the remote, so a defective commit that has already been pushed would land inside the base and the guard would report clean on the very branch that is red in CI. The base is the integration branch unless the branch sits on another local branch, see below.
 
+Hook input the guard cannot read does not stop the command. When stdin is not valid JSON the guard exits 0 without output. When the JSON does not have the shape the guard needs to judge the command, for example a `command` that is not a string, the guard prints one line naming the problem to stderr and exits 1, which Claude Code shows without blocking.
+
 On a hit it lists the offending commits with one repair recipe: a `git rebase <base> --exec` line that, for each commit whose author email is yours, drops the `Claude-Session:` line and re-applies the sign-off, leaving exactly one `Signed-off-by` per commit. Other trailers, including `Assisted-by:`, are left untouched. Other authors' commits pass through the rebase untouched; a plain `git rebase --signoff` would have signed them off in your name. Rewritten commits lose their original GPG signatures and are re-signed only when `commit.gpgsign` is set or `--gpg-sign` is passed.
 
 ## Stacked branches
@@ -45,4 +47,12 @@ This plugin used to be `dco-guard`; the marketplace records the rename, so an ex
 
 ```bash
 python3 hooks/trailer-guard/scripts/test_trailer_guard.py
+```
+
+Type and style checks, run from `hooks/trailer-guard`:
+
+```bash
+uvx mypy --strict scripts/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts
+uvx ruff format --isolated --line-length 100 --check scripts
 ```

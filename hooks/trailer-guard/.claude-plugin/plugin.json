@@ -1,6 +1,6 @@
 {
   "name": "trailer-guard",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Hook that guards commit trailers on the current branch: after a command that writes, moves or publishes commits it flags your own commits that lost Signed-off-by or carry a Claude-Session line, and it blocks git push, git send-email, git send-pack, git imap-send, git subtree push, git svn dcommit/set-tree, git p4 submit, gh pr create/ready/merge and gh stack submit/sync/push/merge/link until they are fixed; a branch stacked on another local branch is judged and repaired from that branch's tip, and the repair recipe rewrites only your commits",
   "author": {
     "name": "Aleksei Sviridkin",
