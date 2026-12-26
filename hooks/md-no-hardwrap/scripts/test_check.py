@@ -139,6 +139,17 @@ def test_opening_rule_is_not_front_matter_unless_it_closes() -> None:
     )
 
 
+def test_comment_ends_on_the_line_that_closes_it() -> None:
+    assert_judged(
+        {
+            "text after a comment": ("<!-- a --> b\n\none\ntwo", ["3-4: one | two"]),
+            "text after a long comment": ("<!-- a\nb --> c\none\ntwo", ["3-4: one | two"]),
+            "closing line is not joined": ("<!-- a --> b\none", []),
+            "still open": ("<!-- a -- > b\none\ntwo\n-->", []),
+        }
+    )
+
+
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:
     result = call("Edit", {"file_path": "/r/a.md", "new_string": "cd /srv\nmake"})
     assert result == blocked("lines 1-2: cd /srv | make")

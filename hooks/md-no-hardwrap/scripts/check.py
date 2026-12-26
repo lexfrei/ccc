@@ -94,7 +94,6 @@ _RE_SETEXT_UNDERLINE: Final[re.Pattern[str]] = re.compile(r"^\s*(=+|-+)\s*$")
 _RE_ADMONITION_OPENER: Final[re.Pattern[str]] = re.compile(r"^\s*(\?\?\?|!!!)")
 _RE_HTML_BLOCK: Final[re.Pattern[str]] = re.compile(r"^\s*</?[a-zA-Z][^>]*>?\s*$")
 _RE_HTML_COMMENT_OPEN: Final[re.Pattern[str]] = re.compile(r"^\s*<!--")
-_RE_HTML_COMMENT_CLOSE: Final[re.Pattern[str]] = re.compile(r"-->\s*$")
 _RE_FENCE: Final[re.Pattern[str]] = re.compile(r"^\s*(```|~~~)")
 _RE_HR: Final[re.Pattern[str]] = re.compile(r"^\s*([-*_])(\s*\1){2,}\s*$")
 _RE_FRONT_MATTER: Final[re.Pattern[str]] = re.compile(r"^\s*(---|\+\+\+)\s*$")
@@ -205,13 +204,15 @@ def find_violations(content: str) -> list[Violation]:
         # inside, every line is non-paragraph (multi-line HTML comments are
         # routine in docs corpora and obviously not prose).
         if in_html_comment:
-            if _RE_HTML_COMMENT_CLOSE.search(raw):
+            if "-->" in raw:
                 in_html_comment = False
             continue
         if _RE_HTML_COMMENT_OPEN.match(raw):
             close_paragraph(idx - 1)
             # Single-line `<!-- foo -->` closes immediately; multi-line opens.
-            if not _RE_HTML_COMMENT_CLOSE.search(raw):
+            # The rest of the closing line belongs to the HTML block, so it
+            # does not form a paragraph with the line below.
+            if "-->" not in raw:
                 in_html_comment = True
             continue
 
