@@ -893,13 +893,11 @@ def in_stack(s: Summary) -> bool:
     return bool(s["stack"] or s["parent"])
 
 
-def cell_stack(
-    repo: str, s: Summary, listed: dict[tuple[str, int | None], Summary], below: bool = False
-) -> str:
-    """`below`: a listed PR sits on this one, which makes it the bottom of a manual stack."""
+def cell_stack(s: Summary, place: Place, below: bool = False) -> str:
+    """`below`: a listed PR sits on this one, which makes it the bottom of a stack."""
     if not (in_stack(s) or below):
         return "—"
-    (_, kind, number), _ = _stack_group(repo, s, listed)
+    _, kind, number = place.group
     # built from the PR's own URL, so the link stays on the server and repository name the PR came
     # from
     server_repo = s["url"].rsplit("/pull/", 1)[0]
@@ -909,7 +907,7 @@ def cell_stack(
     return f"[#{number}]({server_repo}/pull/{number})"
 
 
-def cell_notes(s: Summary) -> str:
+def cell_notes(s: Summary, cyclic: bool = False) -> str:
     notes = []
     if s["state"] != "OPEN":
         notes.append(s["state"].lower())
@@ -919,6 +917,8 @@ def cell_notes(s: Summary) -> str:
         notes.append(s["decision"])
     if s["stacked_on"] and not s["parent"]:
         notes.append(f"base {s['stacked_on']}")
+    if cyclic:
+        notes.append("its chain of bases runs in a circle")
     if s["requested"]:
         shown = s["requested"][:3]
         more = len(s["requested"]) - len(shown)
@@ -938,49 +938,114 @@ def _parent_key(repo: str, s: Summary) -> tuple[str, int | None]:
     return repo.lower(), s["parent"]
 
 
-def _listed(rows: list[tuple[str, Summary | ErrorRow]]) -> dict[tuple[str, int | None], Summary]:
-    return {(repo.lower(), s["number"]): s for repo, s in rows if "error" not in s}
+@dataclass(frozen=True)
+class Place:
+    """Where a row stands: its stack and its height in it from the trunk up."""
+
+    group: tuple[str, str, int]
+    height: int
+    # its height above the lowest listed row of its native stack, 0 outside one
+    rise: int
+    # a native stack in the way down stands on another PR of the table
+    joined: bool
+    # the way down comes back to a PR it has passed
+    cyclic: bool
 
 
-def _stack_group(
-    repo: str, s: Summary, listed: dict[tuple[str, int | None], Summary]
-) -> tuple[tuple[str, str, int], int]:
-    """The stack a row belongs to and its height in it from the trunk up.
+def _bottoms(listed: dict[tuple[str, int | None], Summary]) -> dict[tuple[str, int], Summary]:
+    """The lowest listed row of each native stack."""
+    bottoms: dict[tuple[str, int], Summary] = {}
+    for (repo, _), s in sorted(listed.items(), key=lambda row: row[1]["stack_position"] or 0):
+        if s["stack"]:
+            bottoms.setdefault((repo, s["stack"]), s)
+    return bottoms
 
-    Found by walking down through listed rows.
+
+def _way_down(
+    repo: str,
+    s: Summary,
+    listed: dict[tuple[str, int | None], Summary],
+    bottoms: dict[tuple[str, int], Summary],
+) -> tuple[list[Summary], bool]:
+    """The listed rows under `s`, itself first, and whether they come back to one of them.
+
+    A native stack is one step, down to the PR its lowest row stands on. It ends the way when that
+    PR is not listed or the stack is not in `bottoms`.
     """
-    chain = [s]
-    while not chain[-1]["stack"]:
-        below = listed.get(_parent_key(repo, chain[-1]))
-        if below is None or any(below is c for c in chain):
-            break
-        chain.append(below)
-    bottom = chain[-1]
-    if bottom["stack"] and bottom["stack_position"] is not None:
-        height = bottom["stack_position"] + len(chain) - 1
-        return (repo.lower(), "stack", bottom["stack"]), height
-    # a parent left at the bottom of the walk is an open PR outside the table: the stack is named
+    way = [s]
+    while True:
+        at = way[-1]
+        if at["stack"]:
+            if (repo.lower(), at["stack"]) not in bottoms:
+                return way, False
+            at = bottoms[repo.lower(), at["stack"]]
+        below = listed.get(_parent_key(repo, at))
+        if below is None:
+            return way, False
+        if any(below is passed for passed in way):
+            return way, True
+        way.append(below)
+
+
+def _place(
+    repo: str,
+    s: Summary,
+    listed: dict[tuple[str, int | None], Summary],
+    bottoms: dict[tuple[str, int], Summary],
+) -> Place:
+    way, cyclic = _way_down(repo, s, listed, bottoms)
+    if cyclic:
+        # there is no bottom to join, so each native stack stays on its own
+        bottoms = {}
+        way, _ = _way_down(repo, s, listed, bottoms)
+
+    def rise(row: Summary) -> int:
+        lowest = bottoms.get((repo.lower(), row["stack"] or 0), row)
+        return (row["stack_position"] or 0) - (lowest["stack_position"] or 0)
+
+    *above, bottom = way
+    height = sum(rise(row) + 1 for row in above) + (bottom["stack_position"] or 0)
+    # a parent left at the bottom of the way is an open PR outside the table: the stack is named
     # after it
-    return (repo.lower(), "pr", bottom["parent"] or bottom["number"]), len(chain) - 1
+    group = (
+        (repo.lower(), "stack", bottom["stack"])
+        if bottom["stack"]
+        else (repo.lower(), "pr", bottom["parent"] or bottom["number"])
+    )
+    return Place(group, height, rise(s), any(row["stack"] for row in above), cyclic)
+
+
+def _places(rows: list[tuple[str, Summary | ErrorRow]]) -> dict[int, Place]:
+    """The place of each row by its index; an error row has none."""
+    listed: dict[tuple[str, int | None], Summary] = {
+        (repo.lower(), s["number"]): s for repo, s in rows if "error" not in s
+    }
+    bottoms = _bottoms(listed)
+    return {
+        i: _place(repo, s, listed, bottoms) for i, (repo, s) in enumerate(rows) if "error" not in s
+    }
 
 
 def stack_order(rows: list[tuple[str, Summary | ErrorRow]]) -> list[tuple[str, Summary | ErrorRow]]:
     """`rows` with each stack kept together where its first row stands, from the trunk up."""
-    listed = _listed(rows)
-    groups: dict[int | tuple[str, str, int], list[tuple[int, str, Summary | ErrorRow]]] = {}
-    for i, (repo, s) in enumerate(rows):
-        key, height = (i, 0) if "error" in s else _stack_group(repo, s, listed)
-        groups.setdefault(key, []).append((height, repo, s))
-    return [
-        (repo, s)
-        for members in groups.values()
-        for _, repo, s in sorted(members, key=lambda m: m[0])
-    ]
+    places = _places(rows)
+    joined = {place.group for place in places.values() if place.joined}
+    groups: dict[int | tuple[str, str, int], list[tuple[tuple[int, int, int], int]]] = {}
+    for i, (_, s) in enumerate(rows):
+        if "error" in s:
+            groups[i] = [((0, 0, 0), i)]
+            continue
+        place = places[i]
+        order = (place.height, 0, 0)
+        if place.group in joined:
+            # each native stack stays in one piece, at the height of its lowest row
+            order = (place.height - place.rise, s["stack"] or 0, place.rise)
+        groups.setdefault(place.group, []).append((order, i))
+    return [rows[i] for members in groups.values() for _, i in sorted(members)]
 
 
 def render(rows: list[tuple[str, Summary | ErrorRow]]) -> str:
     parents = {_parent_key(repo, s) for repo, s in rows if "error" not in s}
-    listed = _listed(rows)
     stacked = any(in_stack(s) for _, s in rows if "error" not in s)
     several = len({s["author"] for _, s in rows if "error" not in s}) > 1
     header = [
@@ -996,7 +1061,8 @@ def render(rows: list[tuple[str, Summary | ErrorRow]]) -> str:
         "Notes",
     ]
     lines = [_row(*header), _row(*["---"] * len(header))]
-    for repo, s in rows:
+    places = _places(rows)
+    for i, (repo, s) in enumerate(rows):
         if "error" in s:
             blank = [""] * (len(header) - 2)
             lines.append(_row(f"{repo}#{s['number']}", f"error: {s['error']}", *blank))
@@ -1006,7 +1072,7 @@ def render(rows: list[tuple[str, Summary | ErrorRow]]) -> str:
         if s["state"] == "OPEN":
             conflict = {True: "yes", False: "no", None: "unknown"}[s["conflict"]]
         below = (repo.lower(), s["number"]) in parents
-        stack = [cell_stack(repo, s, listed, below)] if stacked else []
+        stack = [cell_stack(s, places[i], below)] if stacked else []
         author = [s["author"]] if several else []
         lines.append(
             _row(
@@ -1019,7 +1085,7 @@ def render(rows: list[tuple[str, Summary | ErrorRow]]) -> str:
                 cell_ci(s),
                 conflict,
                 cell_unanswered(s),
-                cell_notes(s),
+                cell_notes(s, places[i].cyclic),
             )
         )
     return "\n".join(lines)

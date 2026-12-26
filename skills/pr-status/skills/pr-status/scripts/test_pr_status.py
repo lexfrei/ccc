@@ -7,6 +7,7 @@ import io
 import itertools
 import json
 import os
+import random
 import re
 import runpy
 import subprocess
@@ -1847,10 +1848,10 @@ class BrokenResponses(unittest.TestCase):
     def test_a_row_that_fails_to_render_is_an_error_row_among_the_others(self) -> None:
         cell_notes = pr_status.cell_notes
 
-        def broken(s: Summary) -> str:
+        def broken(s: Summary, cyclic: bool = False) -> str:
             if s["number"] == 1:
                 raise LookupError("no notes")
-            return cell_notes(s)
+            return cell_notes(s, cyclic)
 
         with (
             mock.patch.object(pr_status, "gh", FakeCli()),
@@ -2104,12 +2105,6 @@ class Stacks(unittest.TestCase):
             [native(50)] * 3,
         )
 
-    def test_a_native_stack_on_a_listed_plain_pr_leaves_that_pr_a_label_of_its_own(self) -> None:
-        self.assertEqual(
-            self.stack_cells(node(number=5), stacked(8, 1, 1, base="feat/a", parent=5)),
-            [manual(5), native(50)],
-        )
-
     def test_the_stack_link_points_at_the_server_the_pr_lives_on(self) -> None:
         self.assertEqual(
             self.stack_cells(stacked(8, 1, 2, url="https://ghe.example.com/o/r/pull/8")),
@@ -2235,6 +2230,244 @@ class Order(unittest.TestCase):
             ("o/r", summarize(node(number=2), NOW)),
         ]
         self.assertEqual(pr_status.stack_order(rows), rows)
+
+
+class NativeOnAnotherPr(unittest.TestCase):
+    """Native stacks on the head branch of another PR, read as (number, label) from the table."""
+
+    def table(self, *nodes: Raw | int, repo: str = "o/r") -> list[tuple[int, str]]:
+        """A bare number is an error row."""
+        rows: list[tuple[str, Summary | ErrorRow]] = [
+            (repo, {"number": n, "error": "x"} if isinstance(n, int) else summarize(n, NOW))
+            for n in nodes
+        ]
+        return self.cells(rows)
+
+    def cells(self, rows: list[tuple[str, Summary | ErrorRow]]) -> list[tuple[int, str]]:
+        header, _, *lines = pr_status.render(pr_status.stack_order(rows)).splitlines()
+        column = header.split(" | ").index("Stack")
+        found = []
+        for line in lines:
+            number = re.search(r"#(\d+)", line)
+            assert number
+            found.append((int(number[1]), line.split(" | ")[column].strip()))
+        return found
+
+    def plain(self, number: int, parent: int) -> Raw:
+        return node(number=number, baseRefName=f"head-{parent}", baseRef=head_of(parent))
+
+    def test_the_stack_follows_the_plain_pr_and_takes_its_label(self) -> None:
+        self.assertEqual(
+            self.table(
+                stacked(3, 2, 2, base="head-8", parent=8),
+                node(number=4),
+                node(number=5),
+                stacked(8, 1, 2, base="head-5", parent=5),
+            ),
+            [(5, manual(5)), (8, manual(5)), (3, manual(5)), (4, "—")],
+        )
+
+    def test_a_missing_middle_member_does_not_split_the_stack(self) -> None:
+        self.assertEqual(
+            self.table(
+                node(number=5),
+                stacked(8, 1, 3, base="head-5", parent=5),
+                stacked(9, 3, 3, base="head-88", parent=88),
+            ),
+            [(5, manual(5)), (8, manual(5)), (9, manual(5))],
+        )
+
+    def test_a_stack_whose_bottom_is_missing_keeps_its_own_label(self) -> None:
+        self.assertEqual(
+            self.table(
+                node(number=5),
+                stacked(8, 2, 3, base="head-88", parent=88),
+                stacked(9, 3, 3, base="head-8", parent=8),
+            ),
+            [(5, "—"), (8, native(50)), (9, native(50))],
+        )
+
+    def test_a_plain_pr_on_top_of_the_stack_comes_after_it(self) -> None:
+        self.assertEqual(
+            self.table(
+                node(number=5),
+                self.plain(6, 9),
+                stacked(8, 1, 2, base="head-5", parent=5),
+                stacked(9, 2, 2, base="head-8", parent=8),
+            ),
+            [(5, manual(5)), (8, manual(5)), (9, manual(5)), (6, manual(5))],
+        )
+
+    def test_a_plain_pr_on_the_middle_of_a_stack_goes_inside_it_until_the_stack_joins(self) -> None:
+        on_the_middle = self.plain(3, 8)
+        upper = stacked(9, 2, 2, base="head-8", parent=8)
+        self.assertEqual(
+            self.table(on_the_middle, stacked(8, 1, 2), upper),
+            [(n, native(50)) for n in (8, 3, 9)],
+        )
+        joined = stacked(8, 1, 2, base="head-5", parent=5)
+        self.assertEqual(
+            self.table(on_the_middle, node(number=5), joined, upper),
+            [(n, manual(5)) for n in (5, 8, 9, 3)],
+        )
+
+    def test_the_label_names_an_open_pr_under_the_plain_one(self) -> None:
+        self.assertEqual(
+            self.table(self.plain(5, 2), stacked(8, 1, 1, base="head-5", parent=5)),
+            [(5, manual(2)), (8, manual(2))],
+        )
+
+    def test_two_stacks_on_one_plain_pr_each_stay_in_one_piece(self) -> None:
+        self.assertEqual(
+            self.table(
+                node(number=5),
+                stacked(10, 1, 2, stack=70, base="head-5", parent=5),
+                stacked(11, 1, 2, stack=60, base="head-5", parent=5),
+                stacked(12, 2, 2, stack=70, base="head-10", parent=10),
+                stacked(13, 2, 2, stack=60, base="head-11", parent=11),
+                self.plain(14, 5),
+            ),
+            [(n, manual(5)) for n in (5, 14, 11, 13, 10, 12)],
+        )
+
+    def test_a_stack_on_a_plain_pr_on_another_stack_leaves_that_one_in_one_piece(self) -> None:
+        self.assertEqual(
+            self.table(
+                stacked(1, 1, 4, stack=60),
+                stacked(2, 2, 4, stack=60, base="head-1", parent=1),
+                stacked(3, 3, 4, stack=60, base="head-2", parent=2),
+                stacked(4, 4, 4, stack=60, base="head-3", parent=3),
+                self.plain(5, 1),
+                stacked(6, 1, 1, stack=70, base="head-5", parent=5),
+            ),
+            [(n, native(60)) for n in (1, 2, 3, 4, 5, 6)],
+        )
+
+    def test_a_stack_directly_on_another_stack_follows_it_and_takes_its_label(self) -> None:
+        lower = stacked(39, 1, 1, stack=60)
+        upper = stacked(4, 1, 1, stack=70, base="head-39", parent=39)
+        self.assertEqual(self.table(upper, lower), [(39, native(60)), (4, native(60))])
+        lower = stacked(39, 1, 1, stack=60, base="head-5", parent=5)
+        self.assertEqual(
+            self.table(upper, node(number=5), lower),
+            [(5, manual(5)), (39, manual(5)), (4, manual(5))],
+        )
+
+    def test_a_stack_on_the_middle_of_another_stack_leaves_that_one_in_one_piece(self) -> None:
+        self.assertEqual(
+            self.table(
+                stacked(1, 1, 2, stack=50, base="head-6", parent=6),
+                stacked(2, 2, 2, stack=50, base="head-1", parent=1),
+                stacked(6, 2, 4, stack=60, base="head-88", parent=88),
+                stacked(7, 3, 4, stack=60, base="head-6", parent=6),
+                stacked(8, 4, 4, stack=60, base="head-7", parent=7),
+            ),
+            [(n, native(60)) for n in (6, 7, 8, 1, 2)],
+        )
+
+    def layout(self, rng: random.Random) -> list[Raw]:
+        """Plain PRs and native stacks, each on one made before it or on the trunk; some are cut."""
+        numbers = rng.sample(range(1, 40), rng.randint(2, 12))
+        stacks = rng.sample(range(50, 90), len(numbers))
+        made: list[Raw] = []
+        below: list[int] = []
+        while numbers:
+            parent = rng.choice(below) if below and rng.random() < 0.7 else None
+            size = rng.randint(1, min(4, len(numbers)))
+            stack = stacks.pop() if rng.random() < 0.6 else None
+            for position in range(1, size + 1) if stack else (1,):
+                number = numbers.pop()
+                base = f"head-{parent}" if parent else "main"
+                if stack:
+                    made.append(stacked(number, position, size, stack, base=base, parent=parent))
+                else:
+                    made.append(self.plain(number, parent) if parent else node(number=number))
+                below.append(number)
+                parent = number
+        return [pr for pr in made if rng.random() < 0.8]
+
+    def test_no_pr_is_listed_above_the_pr_it_sits_on_or_under_another_label(self) -> None:
+        rng = random.Random(1)
+        pairs = 0
+        for _ in range(500):
+            rows: list[tuple[str, Summary | ErrorRow]] = [
+                ("o/r", summarize(pr, NOW)) for pr in self.layout(rng)
+            ]
+            if not any(pr_status.in_stack(s) for _, s in rows if "error" not in s):
+                continue
+            rows.sort(key=lambda row: row[1]["number"])
+            table = self.cells(rows)
+            at = {number: i for i, (number, _) in enumerate(table)}
+            for _, s in rows:
+                if "error" in s or s["parent"] not in at:
+                    continue
+                pairs += 1
+                parent, child = at[s["parent"]], at[s["number"]]
+                with self.subTest(table=table, child=s["number"], parent=s["parent"]):
+                    self.assertLess(parent, child)
+                    self.assertEqual(table[parent][1], table[child][1])
+        self.assertGreater(pairs, 1000)
+
+    def circle(self, *nodes: Raw) -> tuple[list[tuple[int, str]], list[bool]]:
+        """The cells, and for each line whether it has the note about the circle."""
+        rows: list[tuple[str, Summary | ErrorRow]] = [("o/r", summarize(n, NOW)) for n in nodes]
+        lines = pr_status.render(pr_status.stack_order(rows)).splitlines()[2:]
+        return self.cells(rows), ["runs in a circle" in line for line in lines]
+
+    def test_bases_that_run_in_a_circle_leave_the_stack_alone_and_are_noted(self) -> None:
+        self.assertEqual(
+            self.circle(
+                node(number=1),
+                self.plain(5, 9),
+                stacked(8, 1, 2, base="head-5", parent=5),
+                stacked(9, 2, 2, base="head-8", parent=8),
+            ),
+            (
+                [(1, "—"), (8, native(50)), (9, native(50)), (5, native(50))],
+                [False, True, True, True],
+            ),
+        )
+
+    def test_stacks_on_each_other_in_a_circle_keep_their_labels_and_are_noted(self) -> None:
+        self.assertEqual(
+            self.circle(
+                node(number=1),
+                stacked(8, 1, 1, stack=60, base="head-9", parent=9),
+                stacked(9, 1, 1, stack=70, base="head-8", parent=8),
+            ),
+            ([(1, "—"), (8, native(60)), (9, native(70))], [False, True, True]),
+        )
+
+    def test_a_stack_that_stands_on_its_own_top_is_noted(self) -> None:
+        self.assertEqual(
+            self.circle(
+                stacked(8, 1, 2, base="head-9", parent=9),
+                stacked(9, 2, 2, base="head-8", parent=8),
+            ),
+            ([(8, native(50)), (9, native(50))], [True, True]),
+        )
+
+    def test_the_same_stack_number_in_two_repositories_is_two_stacks(self) -> None:
+        def both(repo: str) -> list[tuple[str, Summary | ErrorRow]]:
+            upper = stacked(8, 1, 1, base="head-5", parent=5)
+            return [(repo, summarize(n, NOW)) for n in (node(number=5), upper)]
+
+        rows = both("o/a") + both("o/b")
+        self.assertEqual(pr_status.stack_order(rows), rows)
+        only_upper = [both("o/a")[0], both("o/b")[1]]
+        self.assertEqual(self.cells(only_upper), [(5, "—"), (8, native(50))])
+
+    def test_an_error_row_inside_the_stack_keeps_its_place(self) -> None:
+        self.assertEqual(
+            self.table(
+                node(number=5),
+                7,
+                stacked(8, 1, 3, base="head-5", parent=5),
+                9,
+                stacked(10, 3, 3, base="head-9", parent=9),
+            ),
+            [(5, manual(5)), (8, manual(5)), (10, manual(5)), (7, ""), (9, "")],
+        )
 
 
 class ReviewState(unittest.TestCase):
