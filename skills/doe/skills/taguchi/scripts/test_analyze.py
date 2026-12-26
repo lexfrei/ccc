@@ -6,6 +6,7 @@ import locale
 import math
 import os
 import tempfile
+from itertools import product
 from typing import Final
 from unittest import mock
 
@@ -100,9 +101,9 @@ def test_unfinished_array_is_refused() -> None:
 
 def test_permutation_p_is_deterministic_and_ordered() -> None:
     scores = [0.0, 0.0, 1.0, 1.0]
-    strong = permutation_p(L4, "os", scores)
-    weak = permutation_p(L4, "node", scores)
-    assert strong == permutation_p(L4, "os", scores)
+    strong = permutation_p(L4, "os", scores, 0)
+    weak = permutation_p(L4, "node", scores, 0)
+    assert strong == permutation_p(L4, "os", scores, 0)
     assert strong < weak
     assert weak == 1.0
 
@@ -512,6 +513,47 @@ def test_a_column_that_never_varies_is_not_accused() -> None:
     assert "chance alone produces about 1.00 clean splits" in report
     assert "every failure sits at **os=macos**" in report
     assert "arch=arm" not in report
+
+
+def test_p_does_not_depend_on_the_unit_of_the_outcome() -> None:
+    """Checked against the exact test: p is the share of relabellings whose delta
+    is at least the observed one, here over all C(4, 2) = 6 ways to pick two runs."""
+    rows = [{"os": level} for level in "aabb"]
+    outcomes = [0.1, 0.3, 0.4, 0.2]
+    # |mean of a pair - mean of the rest| over the six pairs, by hand:
+    # {.1,.3}=.1 {.1,.4}=0 {.1,.2}=.2 and the same three again for their
+    # complements, so four of six reach the observed .1.
+    exact = 4 / 6
+    for unit in (1.0, 1e-13, 12345.678, 987654321.123):
+        sheet = [{**row, "y": repr(outcomes[i] * unit)} for i, row in enumerate(rows)]
+        cells = analyze(sheet, ["os"], ["y"], [], None, None).split("| os |")[1].splitlines()[0]
+        p_value = float(cells.split("|")[-2])
+        assert abs(p_value - exact) < 0.04, (unit, p_value)
+
+
+def cancelling(first: str, second: str) -> list[dict[str, str]]:
+    """An L8 whose factor `a` picks one of two sets of repeats."""
+    rows = []
+    for a, b, c in product("12", repeat=3):
+        y1, y2, y3 = (first if a == "1" else second).split(",")
+        d = "1" if (a + b + c).count("2") % 2 else "2"
+        rows.append({"a": a, "b": b, "c": c, "d": d, "y1": y1, "y2": y2, "y3": y3})
+    return rows
+
+
+def test_scores_that_differ_by_rounding_alone_are_ties() -> None:
+    # By hand: 0.1 + 0.2 - 0.3 = 0.3 - 0.2 - 0.1 = 0, so every run mean is 0. Repeats
+    # 0, x, 2x have mean x and variance x^2, a ratio of 1 and 0 dB for any x. With all
+    # runs alike every relabelling ties and p is 1.
+    zero_means = cancelling("0.1,0.2,-0.3", "0.3,-0.2,-0.1")
+    same_ratio = cancelling("0,0.1,0.2", "0,0.3,0.6")
+    factors, outcomes = ["a", "b", "c", "d"], ["y1", "y2", "y3"]
+    for rows, goal, target in ((zero_means, None, None), (same_ratio, "target", 1.0)):
+        report = analyze(rows, factors, outcomes, [], goal, target)
+        for factor in factors:
+            line = next(x for x in report.splitlines() if x.startswith(f"| {factor} |"))
+            assert line.endswith("| 1.000 |"), line
+    assert "1. Stability: nothing" in report
 
 
 if __name__ == "__main__":

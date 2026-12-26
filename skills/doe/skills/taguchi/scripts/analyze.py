@@ -221,7 +221,7 @@ def censored_report(
         "| --- | --- | --- | --- |",
     ]
     scores = [1.0 if flag else 0.0 for flag in censored]
-    effects = measure_effects(rows, factors, scores)
+    effects = measure_effects(rows, factors, scores, rounding(scores))
     for delta, factor, means, p_value in effects:
         cells = ", ".join(f"{_cell(lv)}: {_num(value)}" for lv, value in means.items())
         lines.append(f"| {_cell(factor)} | {cells} | {_num(delta)} | {p_value:.3f} |")
@@ -294,33 +294,60 @@ def spread(means: Mapping[str, float]) -> float:
     return max(means.values()) - min(means.values())
 
 
+def rounding(scores: Sequence[float]) -> float:
+    """How far two sums of the same scores can drift apart by order alone."""
+    return 1e-12 * max(abs(score) for score in scores)
+
+
+def decibel_rounding(values: Sequence[float], goal: str) -> float:
+    """How far rounding alone can move the S/N ratio of these repeats.
+
+    An error e relative to x moves 10 * log10(x) by 10 / ln(10) * e. The target
+    ratio subtracts, so its error grows as the mean or the deviation gets small
+    beside the repeats.
+    """
+    error = 1e-12
+    if goal == "target":
+        n = len(values)
+        mean = sum(values) / n
+        deviation = math.sqrt(sum((v - mean) ** 2 for v in values) / (n - 1))
+        size = max(abs(v) for v in values)
+        error += 4 * n * sys.float_info.epsilon * (size / abs(mean) + size / deviation)
+    return 10 / math.log(10) * error
+
+
 def permutation_p(
-    rows: Sequence[Row], factor: str, scores: Sequence[float], seed: int = 0
+    rows: Sequence[Row], factor: str, scores: Sequence[float], tolerance: float, seed: int = 0
 ) -> float:
     """How often a random relabelling beats the observed delta.
 
     The array is balanced, so shuffling the outcomes across runs is the exact
     null: any delta the shuffle reproduces was never evidence. Deterministic
-    by seed, so two analyses of the same CSV agree.
+    by seed, so two analyses of the same CSV agree. Deltas within `tolerance`
+    of each other are equal: it comes from the repeats, because scores that
+    cancel to zero no longer show how large their rounding errors are.
     """
     observed = spread(level_means(rows, factor, scores))
     rnd = random.Random(seed)
     pool = list(scores)
+    threshold = observed - tolerance
     hits = 0
     for _ in range(PERMUTATIONS):
         rnd.shuffle(pool)
-        if spread(level_means(rows, factor, pool)) >= observed - 1e-12:
+        if spread(level_means(rows, factor, pool)) >= threshold:
             hits += 1
     return (hits + 1) / (PERMUTATIONS + 1)
 
 
 def measure_effects(
-    rows: Sequence[Row], factors: Sequence[str], scores: Sequence[float]
+    rows: Sequence[Row], factors: Sequence[str], scores: Sequence[float], tolerance: float
 ) -> list[Effect]:
     effects: list[Effect] = []
     for factor in factors:
         means = level_means(rows, factor, scores)
-        effects.append(Effect(spread(means), factor, means, permutation_p(rows, factor, scores)))
+        effects.append(
+            Effect(spread(means), factor, means, permutation_p(rows, factor, scores, tolerance))
+        )
     return effects
 
 
@@ -651,7 +678,10 @@ def analyze(
             scores = [sum(values) / len(values) for values in per_run]
         lines.append(noise_summary(per_run))
 
-    effects = measure_effects(rows, factors, scores)
+    tolerance = rounding(scores) + max(
+        decibel_rounding(values, goal) if goal else rounding(values) for values in per_run
+    )
+    effects = measure_effects(rows, factors, scores, tolerance)
     lines.extend(effects_table(effects, unit))
     ranked = sorted(effects, reverse=True, key=lambda effect: effect.delta)
     lines.append("Ranked by effect size: " + ", ".join(e.factor for e in ranked) + ".\n")
