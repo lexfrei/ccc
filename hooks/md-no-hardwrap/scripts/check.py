@@ -207,14 +207,6 @@ def find_violations(content: str) -> list[Violation]:
             if "-->" in raw:
                 in_html_comment = False
             continue
-        if _RE_HTML_COMMENT_OPEN.match(raw):
-            close_paragraph(idx - 1)
-            # Single-line `<!-- foo -->` closes immediately; multi-line opens.
-            # The rest of the closing line belongs to the HTML block, so it
-            # does not form a paragraph with the line below.
-            if "-->" not in raw:
-                in_html_comment = True
-            continue
 
         # Fence handling next (fences are recognised regardless of indentation
         # to keep things simple; misses cases with weird nested indent but those
@@ -234,6 +226,15 @@ def find_violations(content: str) -> list[Violation]:
 
         if in_fence:
             # Inside code fence: everything is non-paragraph and untouched
+            continue
+
+        if _RE_HTML_COMMENT_OPEN.match(raw):
+            close_paragraph(idx - 1)
+            # Single-line `<!-- foo -->` closes immediately; multi-line opens.
+            # The rest of the closing line belongs to the HTML block, so it
+            # does not form a paragraph with the line below.
+            if "-->" not in raw:
+                in_html_comment = True
             continue
 
         if is_blank(raw):

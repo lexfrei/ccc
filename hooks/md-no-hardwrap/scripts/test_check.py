@@ -150,6 +150,16 @@ def test_comment_ends_on_the_line_that_closes_it() -> None:
     )
 
 
+def test_comment_does_not_open_inside_a_fence() -> None:
+    assert_judged(
+        {
+            "never closed": ("```\n<!-- a\n```\none\ntwo", ["4-5: one | two"]),
+            "fence inside a comment": ("<!--\n```\n-->\none\ntwo", ["4-5: one | two"]),
+            "code after the opener": ("```\n<!-- a\nb\nc\n```", []),
+        }
+    )
+
+
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:
     result = call("Edit", {"file_path": "/r/a.md", "new_string": "cd /srv\nmake"})
     assert result == blocked("lines 1-2: cd /srv | make")
