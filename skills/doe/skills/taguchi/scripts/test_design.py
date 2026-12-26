@@ -194,6 +194,17 @@ def test_a_factor_named_like_a_column_of_the_results_is_refused() -> None:
     assert len(parse_spec(free)) == 5
 
 
+def test_an_empty_level_is_refused_and_a_trailing_comma_is_not() -> None:
+    for spec in ("opt=,x,y", "opt=x,,y", "opt=x,y,,", "opt= ,x", "opt=,"):
+        try:
+            parse_spec([spec, "b=1,2", "c=1,2"])
+        except ValueError as error:
+            assert str(error).startswith("opt has an empty level: "), spec
+            continue
+        raise AssertionError(f"accepted {spec}")
+    assert parse_spec(["opt=x,y,", "b=1,2", "c=1,2"])["opt"] == ["x", "y"]
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

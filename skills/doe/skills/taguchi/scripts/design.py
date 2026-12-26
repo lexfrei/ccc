@@ -59,7 +59,11 @@ def parse_spec(args: Iterable[str]) -> Factors:
     for arg in args:
         name, _, rest = arg.partition("=")
         name = name.strip()
-        levels = [lv.strip() for lv in rest.split(",") if lv.strip()]
+        levels = [lv.strip() for lv in rest.split(",")]
+        if levels[-1] == "":
+            levels.pop()
+        if name and "" in levels:
+            raise ValueError(f"{name} has an empty level: {arg!r} — give it a name, such as `none`")
         if not name or len(levels) < 2:
             raise ValueError(f"factor needs a name and 2+ levels: {arg!r}")
         if name in factors:
