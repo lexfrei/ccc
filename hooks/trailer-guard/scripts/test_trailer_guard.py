@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import subprocess
@@ -10,6 +12,9 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Final
+from unittest import mock
+
+import trailer_guard
 
 HOOK: Final[Path] = Path(__file__).with_name("trailer_guard.py")
 
@@ -60,6 +65,26 @@ def make_repo(tmp: str, base_signed: bool = True) -> str:
     return repo
 
 
+def spawn(stdin: bytes, env: dict[str, str]) -> tuple[int, str]:
+    done = subprocess.run([sys.executable, str(HOOK)], input=stdin, capture_output=True, env=env)
+    assert done.stdout == b"", done.stdout
+    return done.returncode, done.stderr.decode()
+
+
+def run_raw(stdin: bytes, env: dict[str, str] = GIT_ENV) -> tuple[int, str]:
+    """The hook as its own process, and again in this one, where coverage can follow it."""
+    result = spawn(stdin, env)
+    err = io.StringIO()
+    with (
+        mock.patch.dict(os.environ, env, clear=True),
+        mock.patch("sys.stdin", io.TextIOWrapper(io.BytesIO(stdin), encoding="utf-8")),
+        contextlib.redirect_stderr(err),
+    ):
+        code = trailer_guard.main()
+    assert (code, err.getvalue()) == result, (code, err.getvalue(), result)
+    return result
+
+
 def run_hook(repo: str, command: str = "git commit", event: str = "PostToolUse") -> tuple[int, str]:
     payload = {
         "hook_event_name": event,
@@ -67,14 +92,7 @@ def run_hook(repo: str, command: str = "git commit", event: str = "PostToolUse")
         "tool_input": {"command": command},
         "cwd": repo,
     }
-    done = subprocess.run(
-        [sys.executable, str(HOOK)],
-        input=json.dumps(payload),
-        capture_output=True,
-        text=True,
-        env=GIT_ENV,
-    )
-    return done.returncode, done.stderr
+    return run_raw(json.dumps(payload).encode())
 
 
 def test_clean_branch_is_silent() -> None:
@@ -716,6 +734,210 @@ def test_commit_on_local_main_is_not_hidden_by_a_branch_above_it() -> None:
         assert code == 2, err
         assert "leaks on main" in err
         assert "`main`" in err
+
+
+def push_payload(**fields: object) -> bytes:
+    """A push about to run, with the given payload fields replaced."""
+    push: dict[str, object] = {
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": "git push"},
+    }
+    return json.dumps({**push, **fields}).encode()
+
+
+def assert_malformed(result: tuple[int, str]) -> None:
+    code, err = result
+    assert code == 1, result
+    assert err.startswith("trailer-guard could not read the hook input: "), err
+    assert err.count("\n") == 1, err
+
+
+def test_stdin_that_is_not_json_is_silent() -> None:
+    for stdin in (b"", b"{", b"not json", b"\xff\xfe"):
+        assert run_raw(stdin) == (0, ""), stdin
+
+
+def test_a_payload_of_the_wrong_shape_does_not_block() -> None:
+    for stdin in (
+        b"[]",
+        b"null",
+        b'"text"',
+        push_payload(tool_input=["git push"]),
+        push_payload(tool_input={"command": None}),
+        push_payload(tool_input={"command": 7}),
+        push_payload(cwd=7),
+        push_payload(cwd="\0"),
+        push_payload(cwd="\ud800"),
+        b"[" * 200_000,
+    ):
+        assert_malformed(run_raw(stdin))
+
+
+def test_a_payload_the_guard_has_no_interest_in_is_silent() -> None:
+    for stdin in (
+        b"{}",
+        push_payload(tool_name="Read", tool_input=["git push"]),
+        push_payload(tool_input=None),
+        push_payload(tool_input={}),
+        push_payload(tool_input={"command": "ls"}, cwd=7),
+    ):
+        assert run_raw(stdin) == (0, ""), stdin
+
+
+def test_an_unknown_event_is_read_as_post_tool_use() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        for event in (None, "", 7, "pretooluse"):
+            code, err = run_raw(push_payload(hook_event_name=event, cwd=repo))
+            assert code == 2, event
+            assert "blocked this command" not in err, event
+
+
+def test_a_missing_cwd_means_the_current_directory() -> None:
+    here = Path.cwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        os.chdir(repo)
+        try:
+            for stdin in (push_payload(), push_payload(cwd=""), push_payload(cwd=None)):
+                code, err = run_raw(stdin)
+                assert code == 2, err
+        finally:
+            os.chdir(here)
+
+
+def test_no_usable_git_is_silent() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        assert run_hook(tmp) == (0, "")
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        env = {**GIT_ENV, "PATH": str(Path(tmp) / "none")}
+        assert run_raw(push_payload(cwd=repo), env) == (0, "")
+    with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("git", 10)):
+        assert trailer_guard.git(["status"], ".") is None
+
+
+def test_an_error_in_the_judging_itself_is_not_hidden() -> None:
+    """Well-formed input that trips the matching: a placeholder with no body behind it."""
+    code, err = spawn(push_payload(tool_input={"command": "echo \x005\x00"}), GIT_ENV)
+    assert code == 1, err
+    assert err.startswith("Traceback"), err
+    assert "IndexError" in err, err
+
+
+def test_the_integration_branch_is_found_under_its_other_names() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        base = rev(repo, "origin/main")
+        commit(repo, LEAKY)
+        git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+        assert run_hook(repo) == (0, "")
+        git(repo, "update-ref", "refs/remotes/origin/master", base)
+        code, err = run_hook(repo)
+        assert code == 2, err
+        git(repo, "update-ref", "-d", "refs/remotes/origin/master")
+        git(repo, "update-ref", "refs/remotes/origin/trunk", base)
+        git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        code, err = run_hook(repo)
+        assert code == 2, err
+        assert base in recipe_from(err)
+
+
+def test_override_works_without_an_integration_branch() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        base = rev(repo, "origin/main")
+        commit(repo, LEAKY)
+        git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+        git(repo, "config", "branch.feature.trailerGuardBase", base)
+        code, err = run_hook(repo)
+        assert code == 2, err
+        assert base in recipe_from(err)
+
+
+def test_override_keeps_the_layers_beneath_it_attributed() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_stack(tmp, lower=LEAKY)
+        commit(repo, "feat: mid leaks\n\n" + SIGNOFF + "\nClaude-Session: https://x/mid\n")
+        middle = rev(repo, "HEAD")
+        commit(repo, "feat: upper clean\n\n" + SIGNOFF + "\n")
+        git(repo, "config", "branch.part-2.trailerGuardBase", middle)
+        code, err = run_hook(repo, command="gh stack submit", event="PreToolUse")
+        assert code == 2, err
+        middle_report, lower_report = err.split("\n\n")[1:]
+        assert f"belongs to `{middle}`" in middle_report
+        assert "feat: mid leaks" in middle_report
+        assert "belongs to `part-1`" in lower_report
+        assert "feat: lower leaks" in lower_report
+
+
+def test_a_lower_commit_with_both_defects_is_listed_once() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_stack(tmp, lower="feat: lower\n\nClaude-Session: https://x/lower\n")
+        git(repo, "branch", "twin", "part-1")
+        commit(repo, "feat: upper clean\n\n" + SIGNOFF + "\n")
+        code, err = run_hook(repo, command="gh stack push", event="PreToolUse")
+        assert code == 2, err
+        assert "1 defective commit below this branch belongs to `part-1, twin`" in err
+        assert "feat: lower (no Signed-off-by; Claude-Session line)" in err
+
+
+def test_a_clean_stack_publishes() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_stack(tmp)
+        commit(repo, "feat: upper clean\n\n" + SIGNOFF + "\n")
+        assert run_hook(repo, command="gh stack submit", event="PreToolUse") == (0, "")
+
+
+def test_the_hint_on_a_detached_head_has_a_placeholder() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        git(repo, "checkout", "--quiet", "--detach")
+        git(repo, "branch", "--delete", "--force", "feature")
+        code, err = run_hook(repo, command="gh stack submit", event="PreToolUse")
+        assert code == 2, err
+        assert "branch.<branch>.trailerGuardBase" in err
+
+
+def test_git_output_that_does_not_parse_is_skipped() -> None:
+    layer = trailer_guard.Layer("base", "HEAD", None)
+    for raw in (None, "", "\x1eabc no fields"):
+        with mock.patch.object(trailer_guard, "git", return_value=raw):
+            assert trailer_guard.own_commits(".", layer, "") == [], raw
+    with mock.patch.object(trailer_guard, "git", return_value="\nnameless"):
+        assert trailer_guard.local_tips(".") == {}
+
+
+def test_quoting_decides_what_counts_as_run() -> None:
+    push, runs = trailer_guard.PUBLISH_RE, trailer_guard.invokes
+    for cmd in (
+        "echo '' git push",
+        'echo "`git push origin x`"',
+        "bash <<EOF\ngit push",
+        'bash -c "cat <<EOF\ngit push\nEOF\n"',
+    ):
+        assert runs(cmd, push), cmd
+    for cmd in (
+        "",
+        "echo '$(git push origin x)'",
+        "cat <<EOF\ngit push\nEOF",
+        "bash -c 'ls -la'",
+    ):
+        assert not runs(cmd, push), cmd
+
+
+def test_known_limits_stay_where_they_are() -> None:
+    """Not the wanted answers: a change in any of them has to be a decision."""
+    push, runs = trailer_guard.PUBLISH_RE, trailer_guard.invokes
+    assert runs("git push --help", push)
+    assert not runs("git help push", push)
+    assert not runs("g=git; $g push", push)
+    assert not runs("$(command -v git) push", push)
+    assert runs("git commit -m 'a; git push'", push)
 
 
 if __name__ == "__main__":
