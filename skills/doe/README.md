@@ -46,13 +46,22 @@ The taguchi machinery pointed at optimization: pick values for several interacti
 
 ## Tests
 
-Stdlib only, no runner required:
+The scripts need Python 3.9 or later and only its standard library. The tests need no runner; from this directory:
 
 ```bash
 for t in skills/*/scripts/test_*.py; do (cd "$(dirname "$t")" && python3 "$(basename "$t")"); done
 ```
 
 `test_design.py` also pins the arrays printed in `taguchi/SKILL.md` to the ones `arrays.py` uses, so the prompt and the code cannot drift apart.
+
+Type checks and linting, from the same directory. The two script directories are separate import roots, so mypy takes them one at a time:
+
+```bash
+uvx mypy --strict skills/pairwise/scripts/*.py
+uvx mypy --strict skills/taguchi/scripts/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN skills
+uvx ruff format --isolated --line-length 100 --check skills
+```
 
 ## Extending
 
