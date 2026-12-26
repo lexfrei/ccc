@@ -590,6 +590,21 @@ def test_the_noise_floor_is_not_compared_with_decibels() -> None:
     assert "the deltas below are in dB, so judge them by p" in decibels
 
 
+def test_a_column_named_twice_counts_once() -> None:
+    # One measurement a run has no spread; read twice it had one, of 10 - 10 = 0.
+    text = "os,result\na,10\nb,20\n"
+    code, out, _ = report_on(text, "--outcome", "result", "--outcome", "result")
+    assert code == 0
+    assert "No repeats recorded" in out
+    assert "Noise floor" not in out
+    columns = ["os", "result", "region"]
+    assert classify(columns, ["result", "result"], ["region", "region"]) == (
+        ["os"],
+        ["result"],
+        ["region"],
+    )
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

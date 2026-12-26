@@ -118,10 +118,10 @@ def classify(columns: Sequence[str], outcomes: Sequence[str], covariates: Sequen
     as one invents a suspect the array never controlled.
     """
     covariates = [
-        *covariates,
+        *dict.fromkeys(covariates),
         *(c for c in columns if c.lower().startswith(COVARIATE_PREFIX) and c not in covariates),
     ]
-    outcomes = list(outcomes) or [
+    outcomes = list(dict.fromkeys(outcomes)) or [
         c for c in columns if c.lower().split("_")[0].rstrip("0123456789") in OUTCOME_HINTS
     ]
     missing = [c for c in outcomes + covariates if c not in columns]
