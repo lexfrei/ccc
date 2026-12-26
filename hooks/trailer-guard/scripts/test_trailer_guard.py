@@ -7,6 +7,8 @@ import contextlib
 import io
 import json
 import os
+import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -595,9 +597,11 @@ def test_override_sets_the_base() -> None:
         commit(repo, "feat: leaks\n\n" + SIGNOFF + "\nClaude-Session: https://x/y\n")
         leaky = rev(repo, "HEAD")
         commit(repo, "feat: clean\n\n" + SIGNOFF + "\n")
-        git(repo, "config", "branch.feature.trailerGuardBase", "no-such-ref")
-        code, err = run_hook(repo)
-        assert code == 2, err
+        for unknown in ("no-such-ref", "feature@{99}", "HEAD~99", "HEAD:file.txt", "--all"):
+            git(repo, "config", "branch.feature.trailerGuardBase", unknown)
+            code, err = run_hook(repo)
+            assert code == 2, (unknown, err)
+            assert "feat: leaks" in err, (unknown, err)
         git(repo, "config", "branch.feature.trailerGuardBase", leaky)
         code, err = run_hook(repo)
         assert code == 0, err
@@ -746,20 +750,23 @@ def push_payload(**fields: object) -> bytes:
     return json.dumps({**push, **fields}).encode()
 
 
-def assert_malformed(result: tuple[int, str]) -> None:
+def assert_not_judged(result: tuple[int, str], problem: str, before: bool = True) -> None:
     code, err = result
-    assert code == 1, result
-    assert err.startswith("trailer-guard could not read the hook input: "), err
-    assert err.count("\n") == 1, err
+    assert code == 2, result
+    assert err.startswith(f"trailer-guard could not {problem}: "), err
+    assert ("The command is refused" in err) == before, err
+    assert ("were not checked" in err) != before, err
+    assert "claude plugin disable trailer-guard@claude-code-companions" in err, err
 
 
-def test_stdin_that_is_not_json_is_silent() -> None:
-    for stdin in (b"", b"{", b"not json", b"\xff\xfe"):
-        assert run_raw(stdin) == (0, ""), stdin
-
-
-def test_a_payload_of_the_wrong_shape_does_not_block() -> None:
+def test_input_that_cannot_be_read_is_refused() -> None:
     for stdin in (
+        b"",
+        b" ",
+        b"{",
+        b"not json",
+        b"{} trailing",
+        b"\xff\xfe",
         b"[]",
         b"null",
         b'"text"',
@@ -767,11 +774,23 @@ def test_a_payload_of_the_wrong_shape_does_not_block() -> None:
         push_payload(tool_input={"command": None}),
         push_payload(tool_input={"command": 7}),
         push_payload(cwd=7),
+        push_payload(cwd=[]),
+        push_payload(cwd=False),
         push_payload(cwd="\0"),
         push_payload(cwd="\ud800"),
         b"[" * 200_000,
     ):
-        assert_malformed(run_raw(stdin))
+        assert_not_judged(run_raw(stdin), "read the hook input")
+
+
+def test_unreadable_input_after_the_command_is_reported() -> None:
+    after: dict[str, object] = {"hook_event_name": "PostToolUse"}
+    for stdin in (
+        push_payload(**after, tool_input=["git push"]),
+        push_payload(**after, tool_input={"command": 7}),
+        push_payload(**after, cwd=7),
+    ):
+        assert_not_judged(run_raw(stdin), "read the hook input", before=False)
 
 
 def test_a_payload_the_guard_has_no_interest_in_is_silent() -> None:
@@ -809,15 +828,87 @@ def test_a_missing_cwd_means_the_current_directory() -> None:
             os.chdir(here)
 
 
-def test_no_usable_git_is_silent() -> None:
+def fake_git(tmp: str, body: str) -> dict[str, str]:
+    """An environment whose git is a shell script; $GIT is the real one."""
+    real = shutil.which("git")
+    assert real is not None
+    folder = Path(tmp) / "bin"
+    folder.mkdir(exist_ok=True)
+    script = folder / "git"
+    script.write_text(f"#!/bin/sh\nGIT={shlex.quote(real)}\n{body}\n")
+    script.chmod(0o755)
+    return {**GIT_ENV, "PATH": f"{folder}{os.pathsep}{GIT_ENV['PATH']}"}
+
+
+def test_a_failing_git_is_refused_only_for_a_judged_command() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        assert run_hook(tmp) == (0, "")
         repo = make_repo(tmp)
         commit(repo, LEAKY)
-        env = {**GIT_ENV, "PATH": str(Path(tmp) / "none")}
-        assert run_raw(push_payload(cwd=repo), env) == (0, "")
-    with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("git", 10)):
-        assert trailer_guard.git(["status"], ".") is None
+        missing = {**GIT_ENV, "PATH": str(Path(tmp) / "none")}
+        for env in (missing, fake_git(tmp, "exit 3")):
+            assert_not_judged(run_raw(push_payload(cwd=repo), env), "inspect the repository")
+            after = push_payload(cwd=repo, hook_event_name="PostToolUse")
+            assert_not_judged(run_raw(after, env), "inspect the repository", before=False)
+            for command in ("ls", "git status", "git commit --amend"):
+                stdin = push_payload(cwd=repo, tool_input={"command": command})
+                assert run_raw(stdin, env) == (0, ""), command
+
+
+def test_every_git_call_that_fails_is_refused() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_stack(tmp, lower=LEAKY)
+        commit(repo, "feat: upper clean\n\n" + SIGNOFF + "\n")
+        git(repo, "config", "branch.part-2.trailerGuardBase", "part-1")
+        for call in (
+            "--show-toplevel",
+            "HEAD^{commit}",
+            "refs/remotes/origin/HEAD",
+            "origin/main^{commit}",
+            "merge-base",
+            "--get",
+            "user.email",
+            "--first-parent",
+            "refs/heads/",
+            "refs/remotes/",
+            "--format=%B",
+            "part-1..HEAD",
+        ):
+            if call == "part-1..HEAD":
+                call = f"{rev(repo, 'part-1')}..HEAD"
+            breaks = f'[ "$arg" = {shlex.quote(call)} ] && {{ echo broken >&2; exit 128; }}'
+            env = fake_git(tmp, f'for arg; do {breaks}; done; exec "$GIT" "$@"')
+            result = run_raw(push_payload(cwd=repo), env)
+            assert_not_judged(result, "inspect the repository")
+            assert "failed: broken" in result[1], result
+
+
+def test_a_git_that_hangs_is_refused() -> None:
+    with (
+        mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("git", 10)),
+        mock.patch("sys.stdin", io.StringIO(push_payload().decode())),
+        contextlib.redirect_stderr(io.StringIO()) as err,
+    ):
+        assert_not_judged((trailer_guard.main(), err.getvalue()), "inspect the repository")
+
+
+def test_a_place_with_nothing_to_judge_is_not_a_failure() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        assert run_raw(push_payload(cwd=tmp)) == (0, "")
+        for name, *kind in (("empty",), ("bare", "--bare")):
+            where = Path(tmp) / name
+            where.mkdir()
+            git(str(where), "init", "--quiet", *kind)
+            assert run_raw(push_payload(cwd=str(where))) == (0, ""), name
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+        assert run_raw(push_payload(cwd=repo)) == (0, "")
+
+
+def test_the_push_hook_blocks_when_it_fails_itself() -> None:
+    config = json.loads(HOOK.parents[1].joinpath("hooks", "hooks.json").read_text())
+    (before,) = config["hooks"]["PreToolUse"]
+    assert [hook["onFailure"] for hook in before["hooks"]] == ["block"]
 
 
 def test_an_error_in_the_judging_itself_is_not_hidden() -> None:
@@ -905,7 +996,7 @@ def test_the_hint_on_a_detached_head_has_a_placeholder() -> None:
 
 def test_git_output_that_does_not_parse_is_skipped() -> None:
     layer = trailer_guard.Layer("base", "HEAD", None)
-    for raw in (None, "", "\x1eabc no fields"):
+    for raw in ("", "\x1eabc no fields"):
         with mock.patch.object(trailer_guard, "git", return_value=raw):
             assert trailer_guard.own_commits(".", layer, "") == [], raw
     with mock.patch.object(trailer_guard, "git", return_value="\nnameless"):

@@ -21,8 +21,8 @@ Two hook events, one script, told apart by `hook_event_name`:
   `git svn dcommit|set-tree`, `git p4 submit`, `gh pr create|ready|merge`,
   `gh stack submit|sync|push|merge|link`): deny it
   while defects remain (exit 2). The repair commands themselves (amend,
-  rebase, status, log, `gh stack rebase`) are never blocked, otherwise the
-  guard would stand between the author and the fix.
+  rebase, status, log, `gh stack rebase`) are not blocked over defects,
+  otherwise the guard would stand between the author and the fix.
 
 Only commits authored under the identity git would use for a new commit here
 (`user.email` as resolved in that repository) are judged, and the repair
@@ -39,6 +39,9 @@ on a remote it belongs to its own branch's guard. Commands that push a whole
 stack judge every layer. Either way a lower layer's defects are attributed to
 the branch that owns them instead of getting a recipe that would rewrite that
 layer inside this one.
+
+What the guard cannot judge it does not wave through: input it cannot read, or a
+git that fails under a command it has to judge, ends in exit 2 as well.
 
 The sign-off check only speaks up in repositories that already sign off (the
 upstream base carries trailers). The Claude-Session check applies everywhere:
@@ -62,6 +65,7 @@ BASE_SCAN: Final[int] = 20
 # <revision>`. Repo-wide would fit one layer of a stack only, and set to the
 # parent it would silence the guard on the parent itself.
 OVERRIDE_KEY: Final[str] = "trailerGuardBase"
+DISABLE_COMMAND: Final[str] = "claude plugin disable trailer-guard@claude-code-companions"
 
 SESSION_RE: Final[re.Pattern[str]] = re.compile(r"claude-session", re.IGNORECASE)
 # Publishing is decided on what the line runs, not on what it mentions. The
@@ -135,7 +139,16 @@ LOCAL_RE: Final[re.Pattern[str]] = re.compile(
 
 
 class MalformedPayloadError(Exception):
-    """The payload is JSON, but not of the shape a hook receives."""
+    """The hook input cannot be read as a Bash call."""
+
+    def __init__(self, reason: str, before: bool = True) -> None:
+        super().__init__(reason)
+        # Input that hides its event counts as a call that has not run yet.
+        self.before = before
+
+
+class GitFailedError(Exception):
+    """git gave no answer, as opposed to answering no."""
 
 
 class Request(NamedTuple):
@@ -213,22 +226,57 @@ def invokes(command: str, pattern: re.Pattern[str]) -> bool:
     return False
 
 
-def git(args: list[str], cwd: str) -> str | None:
+def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     try:
-        done = subprocess.run(
+        return subprocess.run(
             ["git", "-C", cwd, *args],
             capture_output=True,
             text=True,
             timeout=10,
+            # repo_root() tells answers apart by their English wording.
+            env={**os.environ, "LC_ALL": "C"},
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as error:
+        raise GitFailedError(f"`git {args[0]}` did not run: {error}") from error
+
+
+def failure(done: subprocess.CompletedProcess[str]) -> GitFailedError:
+    reason = done.stderr.strip() or f"exit code {done.returncode}"
+    return GitFailedError(f"`git {done.args[3]}` failed: {reason}")
+
+
+def git(args: list[str], cwd: str) -> str:
+    done = run_git(args, cwd)
     if done.returncode != 0:
-        return None
+        raise failure(done)
     return done.stdout.strip()
 
 
-def integration_fork(cwd: str) -> str | None:
+def ask_git(args: list[str], cwd: str) -> str | None:
+    """For the queries whose exit code 1 means there is no such thing."""
+    done = run_git(args, cwd)
+    if done.returncode == 1:
+        return None
+    if done.returncode != 0:
+        raise failure(done)
+    return done.stdout.strip()
+
+
+def resolve(revision: str, cwd: str) -> str | None:
+    return ask_git(["rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], cwd)
+
+
+def repo_root(cwd: str) -> str | None:
+    """The work tree to judge, or None where there is none."""
+    done = run_git(["rev-parse", "--show-toplevel"], cwd)
+    if done.returncode == 0:
+        return done.stdout.strip()
+    if "not a git repository" in done.stderr or "must be run in a work tree" in done.stderr:
+        return None
+    raise failure(done)
+
+
+def integration_fork(cwd: str, head: str) -> str | None:
     """Where this branch left the integration branch, or None.
 
     Deliberately NOT `@{upstream}`: a branch tracks itself on the remote, so a
@@ -239,19 +287,19 @@ def integration_fork(cwd: str) -> str | None:
     search that stops at the first ref producing a non-empty answer is a search
     for a reason to fire, and a stale local `main` supplies one every time.
     """
-    integration = git(["symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"], cwd)
+    integration = ask_git(["symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"], cwd)
     if not integration:
         for candidate in ("origin/main", "origin/master"):
-            if git(["rev-parse", "--verify", "--quiet", candidate], cwd):
+            if resolve(candidate, cwd):
                 integration = candidate
                 break
-    if not integration:
+    if not integration or not resolve(integration, cwd):
         return None
 
-    merge_base = git(["merge-base", "HEAD", integration], cwd)
+    merge_base = ask_git(["merge-base", "HEAD", integration], cwd)
     # merge_base == HEAD means HEAD is an ancestor of the integration branch:
     # nothing of this branch's own to judge.
-    if not merge_base or merge_base == git(["rev-parse", "HEAD"], cwd):
+    if not merge_base or merge_base == head:
         return None
     return merge_base
 
@@ -262,13 +310,17 @@ def override(cwd: str) -> tuple[str, str] | None:
     A value that does not resolve, or shares no history with HEAD, is ignored
     rather than trusted: a typo must not switch the guard off.
     """
-    branch = git(["symbolic-ref", "--short", "--quiet", "HEAD"], cwd)
+    branch = ask_git(["symbolic-ref", "--short", "--quiet", "HEAD"], cwd)
     if not branch:
         return None
-    value = git(["config", "--get", f"branch.{branch}.{OVERRIDE_KEY}"], cwd)
+    value = ask_git(["config", "--get", f"branch.{branch}.{OVERRIDE_KEY}"], cwd)
     if not value:
         return None
-    merge_base = git(["merge-base", "HEAD", value], cwd)
+    # A revision that cannot exist, such as a reflog entry past the end, exits 128.
+    known = run_git(["rev-parse", "--verify", "--quiet", f"{value}^{{commit}}"], cwd)
+    if known.returncode in (1, 128):
+        return None
+    merge_base = ask_git(["merge-base", "HEAD", value], cwd)
     return (merge_base, value) if merge_base else None
 
 
@@ -285,7 +337,7 @@ def local_tips(cwd: str) -> dict[str, list[str]]:
     """
     raw = git(["for-each-ref", "--format=%(objectname) %(refname:short)", "refs/heads/"], cwd)
     tips: dict[str, list[str]] = {}
-    for record in (raw or "").splitlines():
+    for record in raw.splitlines():
         sha, _, name = record.partition(" ")
         if sha and name:
             tips.setdefault(sha, []).append(name)
@@ -306,7 +358,7 @@ def first_parent_line(cwd: str, fork: str) -> list[Tip]:
     """
     raw = git(["log", "--first-parent", "--format=%H", f"{fork}..HEAD"], cwd)
     tips = local_tips(cwd)
-    return [Tip(sha, tips.get(sha, [])) for sha in (raw or "").splitlines()]
+    return [Tip(sha, tips.get(sha, [])) for sha in raw.splitlines()]
 
 
 def partition_history(cwd: str) -> Partition | None:
@@ -322,8 +374,10 @@ def partition_history(cwd: str) -> Partition | None:
     Otherwise a fresh layer and a backup branch at HEAD would each treat the
     other as the base and both would go quiet.
     """
-    head = git(["rev-parse", "HEAD"], cwd)
-    fork = integration_fork(cwd)
+    head = resolve("HEAD", cwd)
+    if not head:
+        return None
+    fork = integration_fork(cwd, head)
     forced = override(cwd)
 
     if forced:
@@ -364,7 +418,7 @@ def signs_off(root: str, base: str) -> bool:
     the trailer check happens here instead.
     """
     recent = git(["log", "--no-merges", f"-{BASE_SCAN}", "--format=%B", base], root)
-    return recent is not None and TRAILER in recent
+    return TRAILER in recent
 
 
 def own_commits(root: str, layer: Layer, me: str) -> list[Commit]:
@@ -373,8 +427,6 @@ def own_commits(root: str, layer: Layer, me: str) -> list[Commit]:
         ["log", "--no-merges", "--format=%x1e%h %s%x1f%ae%x1f%B", f"{layer.lower}..{layer.upper}"],
         root,
     )
-    if not raw:
-        return []
     out: list[Commit] = []
     for record in raw.split("\x1e"):
         if record.count("\x1f") < 2:
@@ -467,7 +519,7 @@ def lower_layer_report(root: str, layer: Layer, me: str, dco: bool) -> str | Non
 
 
 def reports_for(root: str, whole_stack: bool, publishing: bool) -> list[str]:
-    me = git(["config", "user.email"], root) or ""
+    me = ask_git(["config", "user.email"], root) or ""
     partition = partition_history(root)
     if partition is None:
         return []
@@ -475,7 +527,7 @@ def reports_for(root: str, whole_stack: bool, publishing: bool) -> list[str]:
 
     hint = ""
     if whole_stack and len(partition.layers) == 1:
-        branch = git(["symbolic-ref", "--short", "--quiet", "HEAD"], root) or "<branch>"
+        branch = ask_git(["symbolic-ref", "--short", "--quiet", "HEAD"], root) or "<branch>"
         hint = (
             "\nNo local branch lies beneath this one, so the whole range counts as this branch. "
             "If it sits on another branch, rebase onto that branch first (`gh stack rebase` or "
@@ -505,6 +557,8 @@ def reports_for(root: str, whole_stack: bool, publishing: bool) -> list[str]:
 
 
 def usable_path(value: object) -> str | None:
+    if value is None or value == "":
+        return "."
     if not isinstance(value, str) or "\0" in value:
         return None
     try:
@@ -515,54 +569,63 @@ def usable_path(value: object) -> str | None:
 
 
 def read_request() -> Request | None:
-    """The request on stdin, or None when there is nothing for the guard to read."""
+    """The request on stdin, or None when it is not about a Bash command."""
     try:
         payload: object = json.load(sys.stdin)
-    except ValueError:
-        return None
-    except RecursionError as error:
-        raise MalformedPayloadError("the payload is nested too deeply") from error
+    except (ValueError, RecursionError) as error:
+        raise MalformedPayloadError("it is not valid JSON") from error
     if not isinstance(payload, dict):
-        raise MalformedPayloadError("the payload is not a JSON object")
+        raise MalformedPayloadError("it is not a JSON object")
+    event: object = payload.get("hook_event_name")
+    before = event != "PostToolUse"
     if payload.get("tool_name") != "Bash":
         return None
     tool_input: object = payload.get("tool_input") or {}
     if not isinstance(tool_input, dict):
-        raise MalformedPayloadError("tool_input is not a JSON object")
+        raise MalformedPayloadError("tool_input is not a JSON object", before)
     command: object = tool_input.get("command", "")
     if not isinstance(command, str):
-        raise MalformedPayloadError("tool_input.command is not a string")
+        raise MalformedPayloadError("tool_input.command is not a string", before)
     return Request(
         command=command,
-        before=payload.get("hook_event_name") == "PreToolUse",
-        cwd=usable_path(payload.get("cwd") or "."),
+        before=event == "PreToolUse",
+        cwd=usable_path(payload.get("cwd")),
     )
 
 
-def report_malformed(reason: str) -> int:
-    print(f"trailer-guard could not read the hook input: {reason}", file=sys.stderr)
-    # Shown to the user without blocking the command, unlike exit code 2.
-    return 1
+def not_judged(problem: str, before: bool) -> int:
+    outcome = (
+        "The command is refused, because the guard does not guess whether it is safe to run."
+        if before
+        else "The commit trailers on this branch were not checked."
+    )
+    print(
+        f"trailer-guard {problem}.\n{outcome}\n"
+        f"If the guard itself is at fault, turn it off: run `{DISABLE_COMMAND}` in a terminal "
+        "outside this session, then restart the session.",
+        file=sys.stderr,
+    )
+    return 2
 
 
 def main() -> int:
     try:
         request = read_request()
     except MalformedPayloadError as error:
-        return report_malformed(str(error))
+        return not_judged(f"could not read the hook input: {error}", error.before)
     if request is None:
         return 0
     if not invokes(request.command, PUBLISH_RE if request.before else LOCAL_RE):
         return 0
     if request.cwd is None:
-        return report_malformed("cwd is not a usable path")
+        return not_judged("could not read the hook input: cwd is not a path", request.before)
 
     whole_stack = request.before and invokes(request.command, STACK_PUBLISH_RE)
-    root = git(["rev-parse", "--show-toplevel"], request.cwd)
-    if not root:
-        return 0
-
-    reports = reports_for(root, whole_stack, request.before)
+    try:
+        root = repo_root(request.cwd)
+        reports = reports_for(root, whole_stack, request.before) if root else []
+    except GitFailedError as error:
+        return not_judged(f"could not inspect the repository: {error}", request.before)
     if not reports:
         return 0
 
