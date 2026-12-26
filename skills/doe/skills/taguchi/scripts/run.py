@@ -160,10 +160,11 @@ def pending(
         unknown = [i for i in only if i not in runs]
         if unknown:
             raise ValueError(f"run(s) not in this array: {unknown}")
-        return list(dict.fromkeys(only))
+        runs = list(dict.fromkeys(only))
     if redo:
         return runs
-    return experiment.outstanding(state, repeats)
+    owing = experiment.outstanding(state, repeats)
+    return [index for index in runs if index in owing]
 
 
 def _shortest(value: float) -> str:
@@ -209,8 +210,14 @@ def parse_arguments(argv: Sequence[str]) -> Arguments:
     parser.add_argument("--seed", type=int, help="fix the shuffle for reproducibility")
     parser.add_argument("--timeout", type=float, help="seconds per run; a timeout is a fail")
     parser.add_argument("--shell", action="store_true", help="run through the shell")
-    parser.add_argument("--only", type=int, action="append", help="run just these rows")
-    parser.add_argument("--redo", action="store_true", help="rerun rows that already have results")
+    parser.add_argument(
+        "--only", type=int, action="append", help="run just these rows, where results are missing"
+    )
+    parser.add_argument(
+        "--redo",
+        action="store_true",
+        help="erase the recorded results of the selected rows and run them again",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print the commands, run nothing")
     return parser.parse_args(argv, namespace=Arguments())
 
@@ -234,7 +241,8 @@ def main(argv: Sequence[str]) -> None:
     repeats = opts.repeats or max(1, state.get("repeats", 1))
     order = pending(state, opts.only, opts.redo, repeats)
     if not order:
-        print("nothing left to run — every row has its results")
+        rows = "the rows named by --only have their" if opts.only else "every row has its"
+        print(f"nothing left to run — {rows} results")
         return
     commands = {
         run["run"]: substitute(opts.cmd, run["values"], opts.shell)
@@ -245,7 +253,7 @@ def main(argv: Sequence[str]) -> None:
         check_metric(opts.metric)
     if not opts.shell and not opts.dry_run:
         check_programs(commands.values())
-    if opts.redo or opts.only:
+    if opts.redo:
         for run in state["runs"]:
             if run["run"] in order:
                 run["results"] = []

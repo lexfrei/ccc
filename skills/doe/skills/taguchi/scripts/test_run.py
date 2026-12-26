@@ -241,13 +241,13 @@ def test_dry_run_prints_the_commands() -> None:
         assert experiment.outstanding(experiment.load("flaky-lockfile", store)) == [1, 2, 3, 4]
 
 
-def test_only_reruns_the_named_row() -> None:
+def test_only_with_redo_reruns_the_named_row() -> None:
     with tempfile.TemporaryDirectory() as store:
         state = opened(store)
         for index in (1, 2, 3, 4):
             experiment.record(state, index, ["pass"], [])
         experiment.save(state, store)
-        runner.main(["flaky-lockfile", "--cmd", "false", "--store", store, "--only", "3"])
+        runner.main(["flaky-lockfile", "--cmd", "false", "--store", store, "--only", "3", "--redo"])
         state = experiment.load("flaky-lockfile", store)
         assert [row["results"] for row in state["runs"]] == [["pass"], ["pass"], ["fail"], ["pass"]]
 
@@ -273,7 +273,7 @@ def results(store: str) -> list[list[str]]:
 
 
 def test_dry_run_leaves_the_recorded_results_alone() -> None:
-    for selection in (["--redo"], ["--only", "2"]):
+    for selection in (["--redo"], ["--only", "2", "--redo"]):
         with tempfile.TemporaryDirectory() as store:
             finished(store)
             code, out, _ = run_cli(
@@ -448,6 +448,20 @@ def test_counts_and_limits_out_of_range_are_refused() -> None:
             assert (code, out) == (2, ""), (option, value)
             assert err.startswith(f"error: {option} is "), (option, value)
             assert results(store) == [[]] * 4
+
+
+def test_only_fills_in_what_is_missing() -> None:
+    with tempfile.TemporaryDirectory() as store:
+        state = opened(store, repeats=2)
+        experiment.record(state, 1, ["pass", "pass"], [])
+        experiment.record(state, 2, ["pass"], [])
+        experiment.save(state, store)
+        argv = ("flaky-lockfile", "--cmd", "false", "--store", store, "--only", "1")
+        code, out, _ = run_cli("run.py", *argv)
+        assert code == 0
+        assert out == "nothing left to run — the rows named by --only have their results\n"
+        assert run_cli("run.py", *argv, "--only", "2").code == 0
+        assert results(store) == [["pass", "pass"], ["pass", "fail"], [], []]
 
 
 if __name__ == "__main__":
