@@ -89,6 +89,7 @@ def execute(command: str, use_shell: bool, timeout: float | None, log_path: str 
             shell=use_shell,
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
         )
         output = completed.stdout + completed.stderr
@@ -99,7 +100,7 @@ def execute(command: str, use_shell: bool, timeout: float | None, log_path: str 
         code = None
     if log_path:
         os.makedirs(os.path.dirname(log_path), exist_ok=True)
-        with open(log_path, "w") as handle:
+        with open(log_path, "w", errors="replace") as handle:
             handle.write(f"$ {command}\n\n{output}")
     return Outcome(code, output)
 

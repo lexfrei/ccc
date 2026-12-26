@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
 from unittest import mock
 
@@ -303,6 +304,32 @@ def test_a_timed_out_run_is_a_fail_even_when_the_metric_matches() -> None:
                     ["flaky-lockfile", "--cmd", "true", "--metric", metric, "--store", store]
                 )
             assert results(store) == [["fail"]] * 4, metric
+
+
+def test_undecodable_output_is_logged_in_any_locale() -> None:
+    """The mark for a broken byte does not exist in every encoding a log can be written in."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "run.log")
+        code = f"import run; print(run.execute('sh bytes.sh', False, None, {path!r})[0])"
+        with open(os.path.join(directory, "bytes.sh"), "w") as script:
+            script.write("printf 'p95=5 \\377'\n")
+        ascii_only = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", code],
+            cwd=directory,
+            env={**os.environ, **ascii_only, "PYTHONPATH": os.path.dirname(runner.__file__)},
+            capture_output=True,
+            text=True,
+        )
+        assert (done.returncode, done.stdout) == (0, "0\n"), done.stderr
+        with open(path) as log:
+            assert "p95=5 ?" in log.read()
+
+
+def test_output_that_is_not_text_does_not_stop_the_sweep() -> None:
+    code, output = runner.execute(r"printf 'p95=5 \377\n'", False, None, None)
+    assert code == 0
+    assert output == "p95=5 \ufffd\n"
 
 
 if __name__ == "__main__":
