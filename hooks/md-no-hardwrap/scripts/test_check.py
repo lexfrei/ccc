@@ -313,6 +313,15 @@ def test_list_item_without_a_wrap_passes() -> None:
             "details": ("- a\n  <details><summary>b</summary>\n\n  c\n\n  </details>", []),
             "paragraph tag": ('- a\n<P align="center">b</P>', []),
             "empty heading": ("- a\n#", []),
+            "content tab": ('- a\n=== "b"\n\n    c\n', []),
+            "content tab under text": (
+                'a\n=== "b"\n\n    c\n    d',
+                ['1-2: a | === "b"', "4-5: c | d"],
+            ),
+            "item below text under a table": (
+                "a | b\n--- | ---\nc\n2. d\n\n    e\n    f",
+                ["6-7: e | f"],
+            ),
             "heading of two lines": ("- a\n  b\n  ===", []),
             "table header outside the item": ("- a\nb | c\n  | --- | --- |\n  | 1 | 2 |", []),
             "items in an HTML block": ("<div>\n- a\nb\n- c\nd\n</div>", []),
@@ -466,6 +475,57 @@ def test_admonition_text_is_judged() -> None:
             "fence": ('??? tip "x"\n    ```\n    a\n    b\n    ```\n    c', []),
         }
     )
+
+
+def test_indented_code_passes() -> None:
+    assert_judged(
+        {
+            "after prose": ("a\n\n    b\n    c\n\n      d\n    e\n\nf", []),
+            "at the top": ("    a\n    b", []),
+            "by tabs": ("a\n\n\tb\n\tc", []),
+            "after a heading": ("# T\n    a\n    b", []),
+            "in an item": ("- a\n\n      b\n      c", []),
+            "after a list and a heading": ("- a\n\n# T\n\n    b\n    c", []),
+            "between items of different depth": ("10000. a\n\n    x\n\n       b\n       c", []),
+            "in a numbered item": ("10. a\n\n        b\n        c", []),
+            "on the marker line": ("-     a\n      b", []),
+            "in an admonition": ("!!! note\n    a\n\n        b\n        c", []),
+            "a fence shown as code": ("a\n\n    ```\n\nb\nc", ["5-6: b | c"]),
+            "a list shown as code": ("a\n\n    - b\n      c", []),
+            "under a setext heading": ("T\n===\n    a\n    b", []),
+            "in an admonition in an item": (
+                "- !!! note\n      a\n\n          b\n          c",
+                [],
+            ),
+            "text of an admonition in an item": (
+                "- !!! note\n      a\n\n        b\n        c",
+                ["4-5: b | c"],
+            ),
+            "under a heading in a quote": ("> # a\n    - b\nc", []),
+            "under an empty quote": (">\n    - b\nc", []),
+            "directly under a quote": ("> a\n    b\n    c", ["2-3: b | c"]),
+            "directly under a definition": ("[a]: /x\n    b\n    c", ["2-3: b | c"]),
+            "directly under a stray pipe": ("| a\n    b\n    c", ["2-3: b | c"]),
+            "directly under a stray =": ("===\n    a\n    b", ["2-3: a | b"]),
+            "directly under prose": ("a\n    b", ["1-2: a | b"]),
+            "three spaces": ("a\n\n   b\n   c", ["3-4: b | c"]),
+            "text of an item": ("- a\n\n    b\n    c", ["3-4: b | c"]),
+            "text of a numbered item": ("10. a\n\n    b\n    c", ["3-4: b | c"]),
+            "text of a nested item": ("- a\n  - b\n\n    c\n    d", ["4-5: c | d"]),
+            "text of a content tab": ('=== "T"\n\n    a\n    b', ["3-4: a | b"]),
+            "in a content tab": ('=== "T"\n\n    a\n\n        b\n        c', []),
+            "after an empty item and a blank": ("-\n\n    a\n    b", []),
+            "text after code in an item": ("-\n      a\n\n    b\n    c", ["4-5: b | c"]),
+            "prose after code": ("    a\nb\nc", ["2-3: b | c"]),
+        }
+    )
+
+
+def test_indented_hunk_is_judged_unless_its_item_is_in_sight() -> None:
+    hunk = {"file_path": "/r/a.md", "new_string": "    a\n    b"}
+    assert call("Edit", hunk) == blocked("lines 1-2: a | b")
+    hunk["new_string"] = "- a\n\n      b\n      c"
+    assert call("Edit", hunk) == PASSES
 
 
 def test_hunk_cut_from_inside_a_fence_is_judged_as_prose() -> None:

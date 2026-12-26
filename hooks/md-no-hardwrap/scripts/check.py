@@ -39,7 +39,9 @@ Lines that are NOT prose-paragraph and therefore don't count toward the
 
     * blank lines (separators)
     * fenced code blocks (```...``` or ~~~...~~~)
-    * indented code blocks (>=4 spaces at start when not inside a list/admonition)
+    * indented code blocks (>=4 spaces deeper than the list item, admonition or
+      content tab they are in, and not directly under a line of prose). In an
+      Edit, only under an item that the hunk itself contains
     * headings (^#+ , indented by up to three columns)
     * list items (^[-*+], ^\\d+\\. or ^\\d+\\)) end the paragraph above. The text of
       an item starts a new one, so an item wrapped onto the next line is a violation,
@@ -73,9 +75,14 @@ from itertools import groupby
 from typing import Final, NamedTuple
 
 
+class Body(NamedTuple):
+    text: str
+    is_fragment: bool  # cut out of a file, so what surrounds it is unknown
+
+
 class ToolCall(NamedTuple):
     file_path: str
-    bodies: list[str]
+    bodies: list[Body]
 
 
 class Quote(NamedTuple):
@@ -145,11 +152,6 @@ _RE_LINK_DEFINITION: Final[re.Pattern[str]] = re.compile(
     r"(?:<[^<>]*>|(?P<bare>[^\s<\x00-\x1f\x7f][^\s\x00-\x1f\x7f]*))"
     r"(?:[ \t]+(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|\((?:[^()\\]|\\.)*\)))?[ \t\r]*$"
 )
-# Admonition CONTENT is indented under the opener. We treat 4-space-indented
-# continuation lines as still inside the admonition -- they ARE prose and
-# multi-line indented prose is still a hardwrap. So indent does NOT escape the
-# check; we just need to recognise the opener so we don't pair an admonition
-# title with the next prose line.
 # Not CommonMark: template tags, attribute lists, `:::` containers and footnote
 # definitions. Under a list item they are not the next line of its text.
 _RE_ITEM_TEXT_EXEMPTIONS: Final[re.Pattern[str]] = re.compile(
@@ -180,6 +182,9 @@ _RE_NESTED_MARKS: Final[re.Pattern[str]] = re.compile(
 )
 _RE_INDENTED_ROW: Final[re.Pattern[str]] = re.compile(r"^\s+\|")
 _RE_QUOTE_MARK: Final[re.Pattern[str]] = re.compile(r"^ {0,3}> ?")
+# The title of a MkDocs content tab: `=== "Linux"`. Its body is indented like that
+# of an admonition.
+_RE_TAB_TITLE: Final[re.Pattern[str]] = re.compile(r"^\s*===[!+]? \"")
 
 
 def is_blank(line: str) -> bool:
@@ -342,13 +347,13 @@ def read_quote(line: str, is_open: bool, above: Quote | None) -> tuple[bool, Quo
         block = "" if end and end.search(line) else " "
     elif not (_RE_HEADING.match(line) or _RE_HR.match(line)):
         if not is_open:
-            columns = inside
+            columns = (*inside, body_column) if _RE_TAB_TITLE.match(line) else inside
         defines = is_link_definition(line) and (not is_open or (above is None or above.defines))
         return True, Quote(level, "", columns, defines, line)
     return False, Quote(level, block, inside)
 
 
-def find_violations(content: str) -> list[Violation]:
+def find_violations(content: str, is_fragment: bool = False) -> list[Violation]:
     """Scan content; return list of multi-line prose paragraphs (1-based line numbers)."""
     violations: list[Violation] = []
 
@@ -410,6 +415,13 @@ def find_violations(content: str) -> list[Violation]:
         """Return how much deeper the line is than the item it is in."""
         # The indentation of the text of an HTML block means nothing.
         return 0 if in_html_block else indent_of(line) - (inside[-1] if inside else 0)
+
+    def is_indented_code(line: str) -> bool:
+        # In a fragment the indentation may come from a list item that starts
+        # above it, so it means code only under an item that is in sight.
+        if has_open_text() or (is_fragment and not inside):
+            return False
+        return depth_of(line) >= 4
 
     for number, raw in enumerate(lines[body_start:], start=body_start + 1):
         follows_empty_item, is_empty_item = is_empty_item, False
@@ -473,6 +485,11 @@ def find_violations(content: str) -> list[Violation]:
             # After such a row without a header GitHub looks for no table in the
             # paragraph.
             is_tableless = True
+        if is_indented_code(line):
+            close_paragraph()
+            containers = inside
+            continue
+
         if in_table and _RE_TABLE_ROW.match(raw):
             continue
 
@@ -480,7 +497,7 @@ def find_violations(content: str) -> list[Violation]:
         # with what the item holds.
         is_item = is_misplaced = False
         while len(inside) < _MAX_NESTING and (item := _RE_LIST_ITEM.match(line)):
-            if _RE_HR.match(line):
+            if _RE_HR.match(line) or is_indented_code(line):
                 break
             column = item.end() + 1
             text = line[column:]
@@ -510,6 +527,8 @@ def find_violations(content: str) -> list[Violation]:
             inside = containers = html_containers
         elif is_blank(line):
             is_empty_item = True
+            continue
+        if is_indented_code(line):
             continue
 
         prose = ProseLine(number, raw.strip(), is_badge_or_image_row(line), counts=True)
@@ -558,6 +577,7 @@ def find_violations(content: str) -> list[Violation]:
             fence_marker = fence[1]
             continue
 
+        column_of_text = indent_of(line)
         # The line as the item it is in sees it.
         line = line[indent_of(line) - depth_of(line) :]
         is_tag = _RE_HTML_BLOCK.match(line) is not None
@@ -653,7 +673,8 @@ def find_violations(content: str) -> list[Violation]:
         # more likely prose that lacks the blank line, so judge it.
         if in_table and "|" in line:
             continue
-        if in_table and not in_html_block:
+        is_tab = _RE_TAB_TITLE.match(line) is not None and not (goes_on or in_html_block)
+        if in_table and not (is_tab or in_html_block):
             table_text = number
         in_table = False
 
@@ -668,9 +689,17 @@ def find_violations(content: str) -> list[Violation]:
             elif paragraph and _RE_ITEM_TEXT_EXEMPTIONS.match(line):
                 paragraph[0] = paragraph[0]._replace(counts=False)
 
+        # Below prose the title of a content tab is judged with it.
+        if is_tab and not any(above.counts and above.number != item_line for above in paragraph):
+            close_paragraph()
+
         # A line under an open paragraph continues it at any indentation, and
         # the item that paragraph is in stays open.
-        if not (paragraph or in_quote or follows_definition):
+        if is_tab:
+            containers = [*inside, column_of_text + 4]
+            in_quote = follows_definition = False
+            tab_line, table_text = number, -1
+        elif not (paragraph or in_quote or follows_definition):
             containers = inside
         paragraph.append(prose)
 
@@ -710,12 +739,18 @@ def parse_event(event: object) -> ToolCall | None:
     # Write supplies "content"; Edit supplies "new_string"; MultiEdit supplies
     # "edits" with per-hunk "new_string". All three are matched by the
     # PreToolUse matcher in hooks.json, so all three branches are live code.
-    supplied: list[object] = [tool_input.get("content"), tool_input.get("new_string")]
+    bodies: list[Body] = []
+    content: object = tool_input.get("content")
+    if isinstance(content, str):
+        bodies.append(Body(content, is_fragment=False))
+
+    fragments: list[object] = [tool_input.get("new_string")]
     edits: object = tool_input.get("edits")
     if isinstance(edits, list):
-        supplied.extend(edit.get("new_string") for edit in edits if isinstance(edit, dict))
+        fragments.extend(edit.get("new_string") for edit in edits if isinstance(edit, dict))
+    bodies.extend(Body(text, is_fragment=True) for text in fragments if isinstance(text, str))
 
-    return ToolCall(file_path, [body for body in supplied if isinstance(body, str)])
+    return ToolCall(file_path, bodies)
 
 
 def main() -> int:
@@ -742,7 +777,7 @@ def main() -> int:
     all_violations: list[Violation] = []
 
     for body in call.bodies:
-        all_violations.extend(find_violations(body))
+        all_violations.extend(find_violations(body.text, body.is_fragment))
 
     if not all_violations:
         return 0
