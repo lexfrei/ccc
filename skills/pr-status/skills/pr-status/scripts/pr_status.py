@@ -63,6 +63,7 @@ IMPLIED_DECISION: Final[dict[ReviewState, str]] = {
 
 PAGE_SIZE: Final[int] = 100
 DISCOVERY_LIMIT: Final[int] = 300
+MAX_PAGES: Final[int] = 100
 PR_FIELDS: Final[str] = (
     "number title url isDraft state createdAt baseRefName headRefOid"
     " mergeable mergeStateStatus reviewDecision"
@@ -295,6 +296,8 @@ class PullRequest(_PullRequestCore, total=False):
     baseRef: BaseRef | None
     stack: Stack | None
     stackEntry: StackEntry | None
+    # not from gh: what `fetch` had to stop reading before its last page
+    incomplete: list[str]
 
 
 class FirstRead(TypedDict):
@@ -332,10 +335,7 @@ class SearchPage(TypedDict):
     prs: list[tuple[str, int]]
 
 
-@final
-class Summary(TypedDict):
-    """One table row; `--format json` prints these keys in this order."""
-
+class _SummaryCore(TypedDict):
     number: int | None
     title: str | None
     url: str | None
@@ -366,6 +366,16 @@ class Summary(TypedDict):
     stack_position: int | None
     stack_size: int | None
     requested: list[str]
+
+
+@final
+class Summary(_SummaryCore, total=False):
+    """One table row; `--format json` prints its keys in this order.
+
+    `incomplete` is there only when something could not be read to its last page.
+    """
+
+    incomplete: list[str]
 
 
 @final
@@ -739,7 +749,7 @@ def summarize(pr: PullRequest, now: datetime.datetime) -> Summary:
     names = (n.get("login") or n.get("slug") or n.get("__typename") for n in reviewers)
     requested = sorted(filter(None, names))
 
-    return {
+    summary: Summary = {
         "number": pr["number"],
         "title": pr["title"],
         "url": pr["url"],
@@ -771,6 +781,10 @@ def summarize(pr: PullRequest, now: datetime.datetime) -> Summary:
         "stack_size": stack.get("size"),
         "requested": requested,
     }
+    incomplete = pr.get("incomplete")
+    if incomplete:
+        summary["incomplete"] = incomplete
+    return summary
 
 
 def gh_host() -> str:
@@ -909,13 +923,21 @@ def graphql(query: str, shape: type[Shape], **variables: str | int | None) -> Sh
     return _decode(gh(*args), shape, "data", "repository")
 
 
-def _drain(connection: Connection | None, next_page: Callable[[str | None], Connection]) -> None:
+def _drain(connection: Connection | None, next_page: Callable[[str | None], Connection]) -> bool:
+    """Append the later pages to `connection`. False when it had to stop before the last one."""
+    seen: set[str | None] = {None}
     while connection and connection["pageInfo"]["hasNextPage"]:
-        page = next_page(connection["pageInfo"]["endCursor"])
+        cursor = connection["pageInfo"]["endCursor"]
+        # a cursor that came before would be answered with the same page for ever
+        if cursor in seen or len(seen) == MAX_PAGES:
+            return False
+        seen.add(cursor)
+        page = next_page(cursor)
         nodes = connection["nodes"]
         # `nodes += page["nodes"]`, spelled so that either may be null, which raises
         connection["nodes"] = functools.reduce(operator.iadd, [page["nodes"]], nodes)
         connection["pageInfo"] = page["pageInfo"]
+    return True
 
 
 def fetch(repo: str, number: int) -> PullRequest:
@@ -934,13 +956,19 @@ def fetch(repo: str, number: int) -> PullRequest:
         page = graphql(query, ConnectionRead, owner=owner, name=name, number=number, after=after)
         return page["pullRequest"]
 
-    _drain(pr["reviewRequests"], lambda after: later("reviewRequests", after)["reviewRequests"])
-    _drain(pr["reviewThreads"], lambda after: later("reviewThreads", after)["reviewThreads"])
-    _drain(pr["reviews"], lambda after: later("reviews", after)["reviews"])
-    _drain(pr["comments"], lambda after: later("comments", after)["comments"])
+    whole = {
+        "requested reviewers": _drain(
+            pr["reviewRequests"], lambda after: later("reviewRequests", after)["reviewRequests"]
+        ),
+        "review threads": _drain(
+            pr["reviewThreads"], lambda after: later("reviewThreads", after)["reviewThreads"]
+        ),
+        "reviews": _drain(pr["reviews"], lambda after: later("reviews", after)["reviews"]),
+        "comments": _drain(pr["comments"], lambda after: later("comments", after)["comments"]),
+    }
     commits = pr["commits"]["nodes"]
     rollup = commits[-1]["commit"]["statusCheckRollup"] if commits else None
-    _drain(
+    whole["checks"] = _drain(
         (rollup or {}).get("contexts"),
         lambda after: graphql(
             checks_page_query(),
@@ -951,6 +979,7 @@ def fetch(repo: str, number: int) -> PullRequest:
             after=after,
         )["object"]["statusCheckRollup"]["contexts"],
     )
+    pr["incomplete"] = [name for name, read in whole.items() if not read]
     return pr
 
 
@@ -1020,6 +1049,8 @@ def cell_notes(s: Summary) -> str:
         notes.append("requested: " + ", ".join(shown) + (f" +{more}" if more else ""))
     if s["bot_paused"]:
         notes.append("bot reviews paused")
+    if "incomplete" in s:
+        notes.append("not read to the end: " + ", ".join(s["incomplete"]))
     return "; ".join(notes) or "—"
 
 

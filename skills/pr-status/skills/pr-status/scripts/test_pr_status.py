@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import io
+import itertools
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import time
 import unittest
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import ClassVar
 from unittest import mock
 
@@ -2173,6 +2174,52 @@ class Fetch(unittest.TestCase):
                 self.assertEqual(json.loads(json.dumps(pr))[name]["nodes"], [item] * 3)
                 self.assertEqual(len(fake.calls), 2)
                 self.assertIn(f"{{ {name}(first: 100, after: $after)", fake.calls[1]["query"][1])
+
+    def endless(self, name: str, cursors: Iterator[str | None]) -> tuple[int, Summary]:
+        """The calls and the row for a PR where every page of `name` promises another one."""
+        calls = 0
+
+        def answer(*args: str) -> str:
+            nonlocal calls
+            calls += 1
+            if calls > 300:
+                raise AssertionError("the paging does not end")
+            page = {
+                "pageInfo": {"hasNextPage": True, "endCursor": next(cursors)},
+                "nodes": [run("lint", "SUCCESS")] if name == "checks" else [],
+            }
+            commit = {"statusCheckRollup": {"contexts": page}}
+            part = (
+                {"commits": {"nodes": [{"commit": commit}]}} if name == "checks" else {name: page}
+            )
+            repository = {"pullRequest": {**paged(node()), **part}, "object": commit}
+            return json.dumps({"data": {"repository": repository}})
+
+        with mock.patch.object(pr_status, "gh", answer):
+            row = pr_status.summarize(pr_status.fetch("o/r", 7), NOW)
+        return calls, row
+
+    def test_paging_stops_on_a_cursor_that_leads_nowhere_new(self) -> None:
+        labels = {
+            "reviewRequests": "requested reviewers",
+            "reviewThreads": "review threads",
+            "reviews": "reviews",
+            "comments": "comments",
+            "checks": "checks",
+        }
+        for name, label in labels.items():
+            for cursor, expected in (("same", 2), (None, 1)):
+                with self.subTest(name, cursor=cursor):
+                    calls, s = self.endless(name, itertools.repeat(cursor))
+                    self.assertEqual((calls, s.get("incomplete")), (expected, [label]))
+                    self.assertEqual(pr_status.cell_notes(s), f"not read to the end: {label}")
+
+    def test_paging_stops_at_the_page_limit(self) -> None:
+        calls, s = self.endless("comments", map(str, itertools.count()))
+        self.assertEqual((calls, s.get("incomplete")), (100, ["comments"]))
+
+    def test_a_row_read_to_the_end_does_not_mention_it(self) -> None:
+        self.assertNotIn("incomplete", pr_status.summarize(node(), NOW))
 
     def test_later_pages_of_checks_are_read_from_the_head_commit(self) -> None:
         rollup = {"contexts": connection([run("lint", "SUCCESS")], "c1")}
