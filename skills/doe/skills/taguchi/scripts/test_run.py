@@ -255,6 +255,33 @@ def test_cli_reports_a_missing_experiment() -> None:
         assert err.startswith("error: no experiment 'nope'")
 
 
+def finished(store: str, repeats: int = 1) -> experiment.State:
+    """An experiment whose every row holds `repeats` passes."""
+    state = opened(store, repeats=repeats)
+    for row in state["runs"]:
+        row["results"] = ["pass"] * repeats
+    experiment.save(state, store)
+    return state
+
+
+def results(store: str) -> list[list[str]]:
+    return [row["results"] for row in experiment.load("flaky-lockfile", store)["runs"]]
+
+
+def test_dry_run_leaves_the_recorded_results_alone() -> None:
+    for selection in (["--redo"], ["--only", "2"]):
+        with tempfile.TemporaryDirectory() as store:
+            finished(store)
+            code, out, _ = run_cli(
+                "run.py",
+                *("flaky-lockfile", "--cmd", "echo {os}", "--store", store, "--dry-run"),
+                *selection,
+            )
+            assert code == 0
+            assert "run 2: echo ubuntu" in out
+            assert results(store) == [["pass"]] * 4
+
+
 if __name__ == "__main__":
     for name, fn in sorted(globals().items()):
         if name.startswith("test_"):

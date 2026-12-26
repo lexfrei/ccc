@@ -177,7 +177,8 @@ def main(argv: Sequence[str]) -> None:
         for run in state["runs"]:
             if run["run"] in order:
                 run["results"] = []
-        experiment.save(state, opts.store)
+        if not opts.dry_run:
+            experiment.save(state, opts.store)
 
     rnd = random.Random(opts.seed)
     by_index = {run["run"]: run for run in state["runs"]}
