@@ -45,6 +45,8 @@ Earlier versions stopped checking at an opening `---` that nothing closed, at a 
 
 Input that is not JSON, or is JSON of an unexpected shape, passes silently. When stdin is closed or not open for reading, or the JSON is nested too deeply to parse, the hook exits 1 with one line on stderr that names the problem. Claude Code treats that as a non-blocking error, so the tool call goes on through the normal flow.
 
+If the check itself fails on a text, the hook also exits 1, with one line on stderr that names the type of the error. That edit goes through unchecked.
+
 A directory as stdin is out of the hook's reach: Python itself stops with a fatal error before the script starts.
 
 What happens to bytes that are not valid UTF-8 depends on the Python that runs the hook. Python 3.9 in a UTF-8 locale rejects them, with the same exit 1 and stderr line. Python 3.15, and Python 3.9 in the C locale, escape them, and the input is then judged like any other: a wrapped paragraph is still blocked.

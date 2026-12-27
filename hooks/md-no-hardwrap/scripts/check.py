@@ -18,7 +18,8 @@ Reads the Claude Code hook protocol JSON from stdin:
 Exit codes per the Claude Code hook contract:
 
     0  -> allow tool call to proceed
-    1  -> hook input could not be read; stderr names the problem, nothing is blocked
+    1  -> hook input could not be read, or the check itself failed; stderr names
+          the problem, nothing is blocked
     2  -> block tool call; stderr is shown to the model. The code is the same if
           stderr is closed or cannot be written to
 
@@ -883,10 +884,14 @@ def main() -> int:
 
     all_violations: list[Violation] = []
 
-    bodies = [] if call.content is None else [whole(call.content, is_fragment=False)]
-    bodies += place_edits(call.edits, read_target(call.file_path) if call.edits else None)
-    for body in bodies:
-        all_violations.extend(find_violations(body))
+    try:
+        bodies = [] if call.content is None else [whole(call.content, is_fragment=False)]
+        bodies += place_edits(call.edits, read_target(call.file_path) if call.edits else None)
+        for body in bodies:
+            all_violations.extend(find_violations(body))
+    except Exception as exc:
+        report(f"md-no-hardwrap: this edit could not be checked: {type(exc).__name__}")
+        return 1
 
     if not all_violations:
         return 0

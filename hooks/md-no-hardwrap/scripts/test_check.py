@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import Final, NamedTuple
+
+import check
 
 HOOK: Final[Path] = Path(__file__).with_name("check.py")
 WRAPPED: Final[str] = "one\ntwo"
@@ -28,6 +31,29 @@ class Result(NamedTuple):
 
 
 PASSES: Final[Result] = Result(0, "", "")
+
+# Lines that open, close or interrupt every kind of block the scanner knows.
+BLOCK_LINES: Final[tuple[str, ...]] = (
+    *("", "a", "b c  ", "d\\", "# H", "===", "---", "--", "***", "+++", "a | b", "| a | b |"),
+    *("--- | ---", "| - | - |", "--- |", "[a]: /x", "[^1]: a", "![a](b)", "`a", "\ta"),
+    *("- ", "- a", "1. ", "2. a", "1) a", "2)", "1234567890. a", "- - a", "- # a", "- a | b"),
+    *("- ```", "- > a", "- [a]: /x", "- <div>", "- <pre>a</pre>", "- <!-- a", "- <?a?>", "- !!! a"),
+    *(
+        "```",
+        "~~~ a",
+        "````",
+        "```a``` b",
+        "<!-- a",
+        "-->",
+        "<!-- a -->",
+        "<div>",
+        "</div>",
+        "<br>",
+    ),
+    *("<pre>", "</pre>", "<pre>a</pre>", "<style>", "</style> a", "<!A>", "<?a", "?>", "<![CDATA["),
+    *("> a", ">", "> - a", "> ```", "> <div>", "> a | b", "> --- | ---", ">> a", "> !!! a"),
+    *("{{ end }}", "{{< /a >}}", "{: .a}", ":::", "!!! a", "??? a", '=== "a"'),
+)
 
 SINGLE_LINE_MARKDOWN: Final[dict[str, str]] = {
     "empty": "",
@@ -749,6 +775,44 @@ def test_hunk_without_a_known_place_is_judged_on_its_own() -> None:
     assert result == expected
 
 
+def test_every_text_is_judged_without_an_error() -> None:
+    choice = random.Random(1)
+    for _ in range(1500):
+        lines = [
+            " " * choice.choice((0, 0, 0, 1, 2, 3, 4, 6)) + choice.choice(BLOCK_LINES)
+            for _ in range(choice.randint(2, 6))
+        ]
+        text = "\n".join(lines)
+        for first in range(len(lines)):
+            for last in range(first + 1, len(lines) + 1):
+                fragment = "\n".join(lines[first:last])
+                in_place = check.Body(text, range(first + 1, last + 1), first, is_fragment=False)
+                for body in (in_place, check.whole(fragment, False), check.whole(fragment, True)):
+                    try:
+                        check.find_violations(body)
+                    except Exception as error:
+                        raise AssertionError(body) from error
+
+
+def test_failure_of_the_check_is_reported_in_one_line() -> None:
+    failing = (
+        "import sys, check\n"
+        "def fail(body): raise IndexError('list index out of range')\n"
+        "check.find_violations = fail\n"
+        "sys.exit(check.main())"
+    )
+    event = {"tool_name": "Write", "tool_input": {"file_path": "/r/a.md", "content": WRAPPED}}
+    done = subprocess.run(
+        [sys.executable, "-c", failing],
+        input=json.dumps(event).encode(),
+        cwd=HOOK.parent,
+        capture_output=True,
+        check=False,
+    )
+    message = b"md-no-hardwrap: this edit could not be checked: IndexError"
+    assert (done.returncode, done.stdout, done.stderr.splitlines()) == (1, b"", [message]), done
+
+
 def test_unusual_target_paths_do_not_break_the_hook() -> None:
     with tempfile.TemporaryDirectory(suffix=".md") as folder:
         pipe = f"{folder}/pipe.md"
@@ -879,7 +943,7 @@ def test_unreadable_stdin_is_reported() -> None:
 
 
 if __name__ == "__main__":
-    for name, check in list(globals().items()):
+    for name, test in list(globals().items()):
         if name.startswith("test_"):
-            check()
+            test()
             print(f"ok {name}")
