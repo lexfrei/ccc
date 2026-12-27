@@ -528,6 +528,38 @@ def test_polarity_and_manual_threshold() -> None:
     assert dark_labels.max() == len(DISKS)
 
 
+def test_a_bright_spot_inside_a_pore_belongs_to_it() -> None:
+    image = draw_disks([(30, 30, 12)], 60, 60)
+    solid = pa.segment(image, "dark", None)[0]
+    image[28:33, 28:33] = 0.8
+    np.testing.assert_array_equal(pa.segment(image, "dark", None)[0], solid)
+
+
+def test_axes_of_an_ellipse() -> None:
+    rows, columns = np.mgrid[:60, :60]
+    ellipse = ((rows - 30) / 12) ** 2 + ((columns - 30) / 6) ** 2 < 1
+    regions = pa.region_properties(pa.label_regions(ellipse))
+    (pore,) = pa.measure_pores(regions, 60, 60, 2.0)
+    # Semi-axes 12 and 6 px at 2 nm/px: 48 and 24 nm, sqrt(1 - 1/4) = 0.866, long axis upright.
+    assert pore.major_nm == pytest.approx(48, abs=1)
+    assert pore.minor_nm == pytest.approx(24, abs=1)
+    # Axes within 1 nm keep their ratio within 0.469..0.532, hence 0.847..0.883.
+    assert pore.eccentricity == pytest.approx(0.866, abs=0.02)
+    assert pore.orientation_deg == pytest.approx(0, abs=1e-6)
+    assert pore.area_nm2 == ellipse.sum() * 4
+
+
+@pytest.mark.parametrize("edge", ["top", "bottom", "left", "right"])
+def test_a_pore_touching_any_edge_is_not_measured(edge: str) -> None:
+    labels = np.zeros((40, 40), np.int32)
+    labels[{"top": slice(0, 5), "bottom": slice(35, 40)}.get(edge, slice(10, 15))] = 1
+    columns = {"left": slice(0, 5), "right": slice(35, 40)}.get(edge, slice(10, 15))
+    keep = np.zeros(40, bool)
+    keep[columns] = True
+    labels[:, ~keep] = 0
+    assert pa.measure_pores(pa.region_properties(labels), 40, 40, 1.0) == []
+
+
 def test_area_limits_are_inclusive(small_image: Path) -> None:
     limits = ["--min-pore-px", "10", "--max-pore-px", "20"]
     options = pa.parse_options([str(small_image), "--scale-px", "1", "--scale-nm", "1", *limits])
@@ -694,6 +726,9 @@ def test_correlation_length_boundaries() -> None:
         (0.34, [10.0, 10.0], "pores near-circular"),
         (0.35, [10.0, 10.0], "aligned (R=1.00)"),
         (0.80, [0.0, 90.0], "random"),
+        # Two axes at an angle t give R = cos(t): 0.52 at 59 degrees, 0.48 at 61.
+        (0.80, [0.0, 59.0], "aligned (R=0.52)"),
+        (0.80, [0.0, 61.0], "random"),
     ],
 )
 def test_tilt_verdict(eccentricity: float, orientations: list[float], verdict: str) -> None:
@@ -713,6 +748,13 @@ def test_trust_warnings(small_image: Path) -> None:
     assert starts(replace(summary, period_nm=601.0)) == ["Interpore distance 601 n"]
     assert starts(replace(summary, porosity_percent=60.5)) == ["Porosity 60 % is outside"]
     assert starts(replace(summary, porosity_percent=1.9)) == ["Porosity 2 % is outside "]
+    # Diameters 1 and x have a spread of (x - 1) / (x + 1): 0.5 at x = 3.
+    assert starts(replace(summary, diameters_nm=np.array([10.0, 29.9]))) == []
+    assert starts(replace(summary, diameters_nm=np.array([10.0, 30.1]))) == [
+        "Diameter spread is very "
+    ]
+    assert starts(replace(summary, porosity_percent=2.0)) == []
+    assert starts(replace(summary, porosity_percent=60.0)) == []
     assert starts(replace(summary, diameters_nm=np.array([10.0, 10.0, 100.0]))) == [
         "Diameter spread is very "
     ]
