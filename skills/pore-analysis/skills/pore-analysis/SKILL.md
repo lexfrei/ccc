@@ -22,7 +22,7 @@ Do not invoke for cross-section/tilted SEM where pores are seen from the side (t
 
 ## Dependencies
 
-`pip install numpy scipy scikit-image matplotlib`. Reuse the user's venv if there is one; otherwise create one. matplotlib is optional — without it, figures are skipped but the report and CSV are still produced.
+`pip install numpy scipy scikit-image matplotlib`. Reuse the user's venv if there is one; otherwise create one. matplotlib is optional — without it the histograms and the maps are skipped, but the report, the CSV and `overlay.png` are still produced.
 
 ## Step 1 — Read the image and describe what you see
 
@@ -41,11 +41,13 @@ Find the bar with your eyes, then measure it precisely — do not eyeball the pi
 
 ```python
 # Example only — adjust rows/columns/threshold to the actual bar.
-import numpy as np; from skimage import io, util
+import numpy as np
+from skimage import io, util
+
 g = util.img_as_float(io.imread(PATH))
 g = g if g.ndim == 2 else g[..., :3].mean(2)
-row = g[BAR_ROW]                      # a row passing through the bar
-white = row > 0.7                     # bar brightness; invert for a dark bar
+row = g[BAR_ROW]  # a row passing through the bar
+white = row > 0.7  # bar brightness; invert for a dark bar
 idx = np.where(white)[0]
 print("bar pixel span:", idx.min(), idx.max(), "len", idx.max() - idx.min())
 ```
@@ -69,13 +71,15 @@ The core returns exit code **2** when results contradict physics or themselves (
 
 ## Step 5 — Verify the overlay, then report
 
-Read `overlay.png`: every pore should be coloured and nothing spurious (panel text, debris, merged blobs) should be. If pores are missed or junk is caught, adjust polarity / threshold / crop / `--min-pore-px` and re-run. Only after the overlay looks right, quote absolute sizes.
+Read `overlay.png`: every measured pore is filled with colour, and a region that was segmented but left out (too small, too large, or touching the edge) has a thin grey outline. Every pore away from the edges should be coloured and nothing spurious (panel text, debris, merged blobs) should be. If pores are missed or junk is caught, adjust polarity / threshold / crop / `--min-pore-px` and re-run. Only after the overlay looks right, quote absolute sizes.
+
+The pore count and the pore density follow different rules: the count (and `pores.csv`) leaves out every pore cut by an edge, while the density uses an unbiased counting frame that keeps those cut by the top or left edge. Quote the printed density; do not divide the count by the area.
 
 Report from `pore_report.txt`. Separate what the image gives (porosity, diameter, shape, period, ordering, inferred voltage) from what it cannot. If the user expects a different size convention (equivalent-circle diameter vs ellipse major axis vs max feret), say which one you quoted and offer the others — they can differ by tens of percent for elliptical pores.
 
 ## Outputs
 
-`pore_report.txt`, `pores.csv` (per-pore diameter, axes, eccentricity, area), and figures `histograms.png`, `overlay.png`, `defect_map.png` (Voronoi coordination), `order_map.png` (local |psi6|).
+`pore_report.txt`, `pores.csv` (per-pore diameter, axes, eccentricity, area), and figures `histograms.png`, `overlay.png`, `defect_map.png` (Voronoi coordination), `order_map.png` (local |psi6|). Files of an earlier run may remain in `--outdir` after a run that fails or draws fewer figures, so use a fresh directory for each image.
 
 ## Limits (state these, do not invent)
 
