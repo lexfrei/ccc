@@ -79,7 +79,7 @@ Report from `pore_report.txt`. Separate what the image gives (porosity, diameter
 
 ## Outputs
 
-`pore_report.txt`, `pores.csv` (per-pore diameter, axes, eccentricity, area), and figures `histograms.png`, `overlay.png`, `defect_map.png` (Voronoi coordination), `order_map.png` (local |psi6|).
+`pore_report.txt`, `pores.csv` (per-pore diameter, axes, eccentricity, area), and figures `histograms.png`, `overlay.png`, `defect_map.png` (Voronoi coordination), `order_map.png` (local |psi6|). Files of an earlier run may remain in `--outdir` after a run that fails or draws fewer figures, so use a fresh directory for each image.
 
 ## Limits (state these, do not invent)
 
