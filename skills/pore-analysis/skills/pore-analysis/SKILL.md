@@ -41,11 +41,13 @@ Find the bar with your eyes, then measure it precisely — do not eyeball the pi
 
 ```python
 # Example only — adjust rows/columns/threshold to the actual bar.
-import numpy as np; from skimage import io, util
+import numpy as np
+from skimage import io, util
+
 g = util.img_as_float(io.imread(PATH))
 g = g if g.ndim == 2 else g[..., :3].mean(2)
-row = g[BAR_ROW]                      # a row passing through the bar
-white = row > 0.7                     # bar brightness; invert for a dark bar
+row = g[BAR_ROW]  # a row passing through the bar
+white = row > 0.7  # bar brightness; invert for a dark bar
 idx = np.where(white)[0]
 print("bar pixel span:", idx.min(), idx.max(), "len", idx.max() - idx.min())
 ```
