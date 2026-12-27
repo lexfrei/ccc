@@ -10,14 +10,21 @@ exit-code contract holds (0 ok / 2 trust-check failed).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import runpy
+import sys
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 import numpy as np
 import pore_analysis as pa
 import pytest
 from numpy.typing import NDArray
 from skimage import draw
+
+SCRIPT: str = str(Path(pa.__file__))
 
 disk_pixels: Callable[..., tuple[NDArray[np.int64], NDArray[np.int64]]] = draw.disk
 
@@ -143,6 +150,300 @@ def test_gr_reported_in_output(tmp_path: Path) -> None:
     out = tmp_path / "out"
     run_main(img, out, "--no-figures")
     assert "g(r) shells:" in (out / "pore_report.txt").read_text()
+
+
+# --- one small image, measured end to end ---------------------------------- #
+DISKS: tuple[tuple[int, int, int], ...] = (
+    (22, 20, 7),
+    (20, 58, 8),
+    (24, 97, 6),
+    (55, 40, 9),
+    (57, 79, 7),
+    (54, 115, 8),
+    (90, 21, 6),
+    (92, 60, 8),
+    (88, 98, 9),
+    (0, 75, 6),
+)
+
+REPORT: str = """\
+============================================================
+PORE ANALYSIS
+============================================================
+Calibration:        4.0000 nm/px (200 nm = 50 px)
+Field of view:      0.54 x 0.46 um  (analysed region)
+Segmentation:       dark pores, threshold 0.052
+------------------------------------------------------------
+Porosity:           10.6 %
+Pore count:         9 (edge pores excluded)
+Pore density:       36.2 pores/um^2
+------------------------------------------------------------
+Pore diameter (equivalent circle):
+  mean +/- sd:      59.3 +/- 8.6 nm
+  median:           62.7 nm
+  P10 / P90:        47.1 / 71.2 nm
+Pore shape (ellipse):
+  major / minor:    59.3 / 59.3 nm
+  eccentricity:     0.00
+  axis orientation: pores near-circular — axis orientation not meaningful, no tilt inference
+------------------------------------------------------------
+Lattice:
+  interpore dist.:  152 nm (CV 4 %)
+  wall thickness:   90 nm
+Ordering:
+  hexagonal (6 nb): 50 %
+  local |psi6|:     0.82 (1=perfect hexagon)
+  global |<psi6>|:  0.81
+  orient. corr. xi: 419 nm (~2.8 periods)
+  g(r) shells:      1 resolved at 156 nm
+------------------------------------------------------------
+Process (AAO inference):
+  est. voltage:     ~61 V (interpore 152 nm / 2.5 nm/V)
+  note: current is a process response, NOT in the image; only voltage follows from geometry.
+------------------------------------------------------------
+Limits (NOT from a top-view image): membrane thickness, pore depth/aspect, \
+barrier layer (need cross-section); composition (need EDX/XPS).
+------------------------------------------------------------
+Ordering by horizontal third (|psi6| / hex%):
+  left   : 0.55 / 0 %
+  center : 0.95 / 100 %
+============================================================
+"""
+
+
+def draw_disks(
+    disks: Sequence[tuple[int, int, int]], height: int = 115, width: int = 135
+) -> pa.FloatArray:
+    """Dark disks (row, column, radius) on a bright matrix."""
+    image = np.full((height, width), 0.8)
+    for row, column, radius in disks:
+        image[disk_pixels((row, column), radius, shape=image.shape)] = 0.05
+    return image
+
+
+@pytest.fixture
+def small_image(tmp_path: Path) -> Path:
+    path = tmp_path / "small.png"
+    pa.save_image(str(path), pa.to_ubyte(draw_disks(DISKS)))
+    return path
+
+
+def save(path: Path, pixels: NDArray[Any]) -> Path:
+    pa.save_image(str(path), pixels)
+    return path
+
+
+def test_report_and_csv_are_pinned(
+    small_image: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "out"
+    assert run_main(small_image, out, "--no-figures", "--zones") == 0
+    assert (out / "pore_report.txt").read_text() == REPORT
+    assert capsys.readouterr().out == f"{REPORT}\nOutputs in: {out}\n"
+    # Rows follow the top-left pixel of each pore; the disk cut by the top edge has none.
+    assert (out / "pores.csv").read_bytes().decode().split("\r\n") == [
+        "id,diameter_nm,major_axis_nm,minor_axis_nm,eccentricity,area_nm2",
+        "1,62.70,62.70,62.70,0.000,3088.0",
+        "2,54.35,54.30,54.30,0.000,2320.0",
+        "3,47.12,47.14,47.14,0.000,1744.0",
+        "4,71.22,71.24,71.24,0.000,3984.0",
+        "5,62.70,62.70,62.70,0.000,3088.0",
+        "6,54.35,54.30,54.30,0.000,2320.0",
+        "7,71.22,71.24,71.24,0.000,3984.0",
+        "8,47.12,47.14,47.14,0.000,1744.0",
+        "9,62.70,62.70,62.70,0.000,3088.0",
+        "",
+    ]
+    assert sorted(path.name for path in out.iterdir()) == ["pore_report.txt", "pores.csv"]
+
+
+def test_figures_are_written(small_image: Path, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    assert run_main(small_image, out) == 0
+    assert {path.name for path in out.glob("*.png")} == {
+        "histograms.png",
+        "overlay.png",
+        "defect_map.png",
+        "order_map.png",
+    }
+    assert pa.read_image(str(out / "overlay.png")).shape == (115, 135, 3)
+
+
+def test_two_pores_have_no_ordering_and_no_maps(tmp_path: Path) -> None:
+    image = save(tmp_path / "two.png", pa.to_ubyte(draw_disks([(50, 40, 9), (50, 80, 9)])))
+    out = tmp_path / "out"
+    run_main(image, out, "--zones")
+    report = (out / "pore_report.txt").read_text()
+    assert "  unavailable — degenerate/too-few pore centroids" in report
+    assert "Ordering by horizontal third" not in report
+    assert {path.name for path in out.glob("*.png")} == {"histograms.png", "overlay.png"}
+
+
+def test_figures_without_pair_correlation(small_image: Path, tmp_path: Path) -> None:
+    options = pa.parse_options([str(small_image), "--scale-px", "50", "--scale-nm", "200"])
+    work = pa.load_gray(str(small_image))
+    labels, threshold = pa.segment(work, "dark", None)
+    _, summary = pa.summarise(labels, threshold, options)
+    lonely = replace(summary, pair_correlation=None, ordering=None)
+    pa.write_figures(work, labels, lonely, str(tmp_path))
+    assert (tmp_path / "histograms.png").exists()
+    assert "g(r)" not in pa.format_report(lonely, options, [])
+
+
+def test_missing_matplotlib_keeps_the_numbers(
+    small_image: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setitem(sys.modules, "matplotlib", None)
+    out = tmp_path / "out"
+    assert run_main(small_image, out) == 0
+    assert capsys.readouterr().err == "matplotlib not installed — skipping figures.\n"
+    assert sorted(path.name for path in out.iterdir()) == ["pore_report.txt", "pores.csv"]
+
+
+# --- refusals: exit 1 with one line on stderr ------------------------------ #
+@pytest.mark.parametrize(
+    ("disks", "options", "message"),
+    [
+        (DISKS, ["--scale-px", "0"], "--scale-px must be positive."),
+        (DISKS, ["--top", "115"], "Crop margins leave an empty region."),
+        (DISKS, ["--left", "100", "--right", "35"], "Crop margins leave an empty region."),
+        (
+            DISKS,
+            ["--max-pore-px", "5"],
+            "No pores found — check polarity/threshold/crop or calibration.",
+        ),
+        (DISKS[:1], [], "Too few pores for lattice statistics (need >= 2)."),
+    ],
+)
+def test_refusals(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    disks: Sequence[tuple[int, int, int]],
+    options: list[str],
+    message: str,
+) -> None:
+    image = save(tmp_path / "image.png", pa.to_ubyte(draw_disks(disks)))
+    assert run_main(image, tmp_path / "out", *options) == 1
+    assert capsys.readouterr().err == message + "\n"
+
+
+# --- image input ----------------------------------------------------------- #
+def test_colour_and_alpha_are_reduced_to_gray(tmp_path: Path) -> None:
+    gray = pa.to_ubyte(draw_disks(DISKS))
+    opaque = np.full_like(gray, 255)
+    expected = pa.load_gray(str(save(tmp_path / "gray.png", gray)))
+    rgb = pa.load_gray(str(save(tmp_path / "rgb.png", np.dstack([gray] * 3))))
+    rgba = pa.load_gray(str(save(tmp_path / "rgba.png", np.dstack([gray] * 3 + [opaque]))))
+    np.testing.assert_allclose(rgb, expected, rtol=1e-12)
+    np.testing.assert_array_equal(rgba, rgb)
+
+
+def test_crop_region_margins() -> None:
+    pixels = np.arange(20.0).reshape(4, 5)
+    np.testing.assert_array_equal(pa.crop_region(pixels, top=1, bottom=2, left=1, right=3), [[6.0]])
+
+
+# --- segmentation ---------------------------------------------------------- #
+def test_polarity_and_manual_threshold() -> None:
+    dark = draw_disks(DISKS)
+    dark_labels, otsu = pa.segment(dark, "dark", None)
+    light_labels, manual = pa.segment(1 - dark, "light", 0.5)
+    assert 0.05 < otsu < 0.8
+    assert manual == 0.5
+    np.testing.assert_array_equal(dark_labels, light_labels)
+    assert dark_labels.max() == len(DISKS)
+
+
+def test_area_limits_are_inclusive(small_image: Path) -> None:
+    limits = ["--min-pore-px", "10", "--max-pore-px", "20"]
+    options = pa.parse_options([str(small_image), "--scale-px", "1", "--scale-nm", "1", *limits])
+    assert [options.accepts_area(area) for area in (9, 10, 20, 21)] == [False, True, True, False]
+
+
+# --- ordering metrics ------------------------------------------------------ #
+def test_voronoi_coordination_of_a_hexagon() -> None:
+    angles = np.radians([0, 60, 120, 180, 240, 300])
+    ring = np.column_stack([np.cos(angles), np.sin(angles)])
+    points = np.vstack([[0.0, 0.0], ring])
+    assert pa.voronoi_coordination(points).tolist() == [6, -1, -1, -1, -1, -1, -1]
+
+
+def test_pair_correlation_needs_a_pair() -> None:
+    assert pa.pair_correlation(np.zeros((1, 2)), (10, 10), 5.0) is None
+    assert pa.pair_correlation(np.array([[0.0, 0.0], [9.0, 0.0]]), (10, 10), 5.0) is None
+
+
+def test_correlation_length_boundaries() -> None:
+    square = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    assert pa.correlation_length(square, np.ones(4, complex), 0.1) is None
+    assert pa.correlation_length(square, np.ones(4, complex), 1.0) is None
+    # Distances 1 and sqrt(2) share the bin [1.0, 1.5), whose centre is 1.25.
+    assert pa.correlation_length(square, np.array([1, -1, -1, 1], complex), 1.0) == 1.25
+
+
+@pytest.mark.parametrize(
+    ("eccentricity", "orientations", "verdict"),
+    [
+        (0.34, [10.0, 10.0], "pores near-circular"),
+        (0.35, [10.0, 10.0], "aligned (R=1.00)"),
+        (0.80, [0.0, 90.0], "random"),
+    ],
+)
+def test_tilt_verdict(eccentricity: float, orientations: list[float], verdict: str) -> None:
+    eccentricities = np.full(len(orientations), eccentricity)
+    assert pa.tilt_verdict(eccentricities, np.array(orientations)).startswith(verdict)
+
+
+def test_trust_warnings(small_image: Path) -> None:
+    options = pa.parse_options([str(small_image), "--scale-px", "50", "--scale-nm", "200"])
+    labels, threshold = pa.segment(pa.load_gray(str(small_image)), "dark", None)
+    _, summary = pa.summarise(labels, threshold, options)
+
+    def starts(changed: pa.Summary) -> list[str]:
+        return [text[:24] for text in pa.trust_warnings(changed)]
+
+    assert starts(summary) == []
+    assert starts(replace(summary, period_nm=601.0)) == ["Interpore distance 601 n"]
+    assert starts(replace(summary, porosity_percent=60.5)) == ["Porosity 60 % is outside"]
+    assert starts(replace(summary, porosity_percent=1.9)) == ["Porosity 2 % is outside "]
+    assert starts(replace(summary, diameters_nm=np.array([10.0, 10.0, 100.0]))) == [
+        "Diameter spread is very "
+    ]
+    assert starts(replace(summary, period_nm=49.0)) == [
+        "Interpore distance 49 nm",
+        "Interpore distance (49 n",
+    ]
+
+
+def test_zone_without_a_closed_cell_is_left_out(small_image: Path) -> None:
+    options = pa.parse_options([str(small_image), "--scale-px", "50", "--scale-nm", "200"])
+    labels, threshold = pa.segment(pa.load_gray(str(small_image)), "dark", None)
+    _, summary = pa.summarise(labels, threshold, options)
+    only_left = np.where(summary.centers_px[:, 0] < 45, 6, -1)
+    lines = pa.zone_lines(replace(summary, coordination=only_left))
+    assert [line.split(":")[0].strip() for line in lines[2:]] == ["left"]
+
+
+# --- the file as a program, and on an old SciPy ---------------------------- #
+def test_runs_as_a_program(small_image: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "argv", [SCRIPT, str(small_image), "--scale-px=0", "--scale-nm=1"])
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(SCRIPT, run_name="__main__")
+    assert stopped.value.code == 1
+
+
+def test_qhull_error_from_its_old_location(monkeypatch: pytest.MonkeyPatch) -> None:
+    class OldQhullError(RuntimeError):
+        pass
+
+    old_module = ModuleType("scipy.spatial.qhull")
+    monkeypatch.setattr(old_module, "QhullError", OldQhullError, raising=False)
+    monkeypatch.setitem(sys.modules, "scipy.spatial.qhull", old_module)
+    monkeypatch.delattr("scipy.spatial.QhullError")
+    assert runpy.run_path(SCRIPT, run_name="old_scipy")["QhullError"] is OldQhullError
 
 
 if __name__ == "__main__":
