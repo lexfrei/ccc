@@ -843,7 +843,10 @@ def write_figures(work: FloatArray, summary: Summary, outdir: str) -> None:
 
 def run(options: Options) -> int:
     gray = load_gray(options.image)
-    os.makedirs(options.outdir, exist_ok=True)
+    try:
+        os.makedirs(options.outdir, exist_ok=True)
+    except OSError as error:
+        raise AnalysisError(f"Cannot create the output directory: {error}") from error
     refuse_to_overwrite(options)
     work = crop_region(gray, options.top, options.bottom, options.left, options.right)
     if options.threshold is None and not np.isfinite(work).all():

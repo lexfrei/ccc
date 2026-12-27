@@ -432,6 +432,13 @@ def test_the_input_is_recognised_behind_another_path(
     assert original.read_bytes() == before
 
 
+def test_an_output_directory_that_is_a_file(
+    small_image: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_main(small_image, small_image) == 1
+    assert capsys.readouterr().err.startswith("Cannot create the output directory: ")
+
+
 def test_an_input_that_is_not_replaced_is_accepted(tmp_path: Path) -> None:
     image = save(tmp_path / "overlay.png", pa.to_ubyte(draw_disks(DISKS)))
     before = image.read_bytes()
