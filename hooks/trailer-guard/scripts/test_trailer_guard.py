@@ -7,6 +7,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -18,6 +19,7 @@ from typing import Final
 from unittest import mock
 
 import trailer_guard
+from trailer_guard import Answer
 
 HOOK: Final[Path] = Path(__file__).with_name("trailer_guard.py")
 
@@ -410,7 +412,6 @@ def test_pre_tool_use_lets_the_repair_through() -> None:
             HEREDOC_VERB_FIRST,
             "git commit --amend -m 'git push is now guarded'",
             'gh pr edit 7 --body "git send-email is guarded"',
-            "git --exec-path /opt/libexec push",
             "git lfs push origin feature",
             "git subtree add --prefix=vendor https://example.org/x.git main",
             "git svn rebase",
@@ -1267,21 +1268,14 @@ def test_a_ref_without_a_name_is_skipped() -> None:
 
 
 def test_quoting_decides_what_counts_as_run() -> None:
-    push, runs = trailer_guard.PUBLISH_RE, trailer_guard.invokes
-    for cmd in (
-        "echo '' git push",
-        'echo "`git push origin x`"',
-        "bash <<EOF\ngit push",
-        'bash -c "cat <<EOF\ngit push\nEOF\n"',
-    ):
-        assert runs(cmd, push), cmd
-    for cmd in (
+    assert_refused('echo "`git push origin x`"', "bash <<EOF\ngit push")
+    assert_passes(
         "",
+        "echo '' git push",
         "echo '$(git push origin x)'",
         "cat <<EOF\ngit push\nEOF",
         "bash -c 'ls -la'",
-    ):
-        assert not runs(cmd, push), cmd
+    )
 
 
 def test_asking_for_help_is_not_running() -> None:
@@ -1322,13 +1316,626 @@ def test_asking_for_help_is_not_running() -> None:
             assert code == 2, (cmd, err)
 
 
+def publishing(command: str) -> Answer:
+    return trailer_guard.invokes(command, trailer_guard.PUBLISHING)[0]
+
+
+def assert_refused(*commands: str) -> None:
+    for command in commands:
+        assert publishing(command) is not Answer.NO, command
+
+
+def assert_passes(*commands: str) -> None:
+    for command in commands:
+        assert publishing(command) is Answer.NO, command
+
+
+def test_a_command_is_read_into_simple_commands() -> None:
+    command = "x=1 cat <<A 2>&1 'b; c' $(d \"e $f\") # g\nh $(i)\nA\nif ! j; then k*; fi"
+    commands, doubts = trailer_guard.read_command(command)
+    assert doubts == []
+    assert [[word.text for word in words] for words in commands] == [
+        ["d", "e \0"],
+        ["x=1", "cat", "b; c", "\0"],
+        ["i"],
+        ["if", "!", "j"],
+        ["then", "k*"],
+        ["fi"],
+    ]
+    assert commands[4][1].open and not commands[0][1].open
+
+
+def test_a_here_string_has_no_body() -> None:
+    assert_refused(
+        "cat <<<x\ngit push",
+        "cat <<<'x'\ngit push\nx",
+        "bash <<<'git push'",
+    )
+
+
+def test_a_heredoc_ends_where_the_shell_ends_it() -> None:
+    assert_refused(
+        "{ a[1<<2]=5; }; echo 'git push x'",
+        "a[1<<2]=5; echo 'git push x'",
+        "cat <<X\nX\ngit push",
+        "cat <<X\nX\ngit push\nX",
+        "cat <<X\nX y\ncat <<Z\nX\ngit push\nZ",
+        "cat <<-X\n\ta\n\tX\ngit push",
+        "cat <<\\X\na\nX\ngit push",
+        "cat <<A <<B\nB\nA\nB\ngit push",
+        "(cat <<X\na\nX\n); git push",
+        "cat <<X; (echo\na\nX\ngit push)",
+        "echo a#b <<x\na\nx\ngit push",
+        "echo \"$(cat <<'X'\na\nX)\"; git push",
+        "cat \\<<x\ngit push\nx",
+        "cat <<$'X'\nX\ngit push",
+        'cat <<$"X"\nX\ngit push',
+        "cat <<${a b}\n${a b}\ngit push",
+        "cat <<$(a)\n$(a)\ngit push",
+        "a[1<<2]=5\ngit push",
+        "echo a[1<<X]\n$(git push)\nX",
+        "echo { a[1<<X]\n$(git push)\nX",
+    )
+    assert_passes(
+        "cat <<-X\n\tgit push\n\tX",
+        "cat <<'X'\ngit push\nX",
+        'cat << "X"\ngit push\nX\nls',
+        "cat <<\\X\ngit push\nX",
+        "cat <<X\nX y\ngit push\nX",
+        "cat <<X\nX \ngit push\nX",
+    )
+
+
+def test_only_the_substitutions_of_a_heredoc_body_are_code() -> None:
+    assert_refused(
+        "cat <<X\n$(git push)\nX",
+        "cat <<X\ndon't `git push` won't\nX",
+        "cat <<X\n\\\\$(git push)\nX",
+        "cat <<X\na\n  X\n\\\\`git push`\nX",
+        'cat <<X\n$(git "push")\nX',
+        'cat <<X\n$(git -c a="b c" push)\nX',
+        "bash -c \"$(cat <<'X'\ngit push\nX\n)\"",
+    )
+    assert_passes(
+        "cat <<'X'\n$(git push)\nX",
+        "cat <<X\n\\$(git push) \\`git push\\`\nX",
+        "cat <<X\n\\\\\\$(git push)\nX",
+        "cat <<X\n$(true)\ngit push\nX",
+    )
+
+
+def test_git_named_past_the_path_is_refused() -> None:
+    assert_refused(
+        "command -p git push",
+        "/usr/bin/git push",
+        "hash -p /usr/bin/git g; g push",
+        "PATH=/usr/bin git push",
+        "env -i git push",
+    )
+
+
+def test_a_value_the_shell_or_git_evaluates_is_a_doubt() -> None:
+    code = "'a[$(git push)]'"
+    assert_refused(
+        *(f"{name}={code}" for name in ("SECONDS", "RANDOM", "SRANDOM", "HISTCMD", "OPTIND")),
+        f"for RANDOM in {code}; do :; done",
+        f"read SECONDS <<<{code}",
+        f"export OPTIND={code}",
+        f"x={code}; echo ${{!x}}",
+        f"true & wait -n -p {code}",
+        "jobs -x git push",
+        "git grep -nO'git push' x",
+        "IFS=0; git -C $? log push",
+        "set -k; git log GIT_PAGER='git push'",
+        "set -o keyword; git log GIT_PAGER='git push'",
+        "LESSOPEN='|-git push' git help log",
+        "git -c 'core.pager=git${IFS}push' log",
+        "git -c include.path=/dev/stdin log <<<'[core] pager = git push'",
+        "X='git push' git --config-env=core.pager=X log",
+        "X='git push' git --config-env core.pager=X log",
+        "GIT_CONFIG_GLOBAL=/dev/stdin git diff <<<'[diff] external = git push'",
+        "gh repo clone o/r -- --upload-pack='git push'",
+    )
+    assert_passes(
+        "SECONDS=0; echo git push",
+        "GIT_OPTIONAL_LOCKS=0 git status; echo git push",
+        "GIT_CONFIG_GLOBAL=/dev/null git log --grep 'git push'",
+        "git -c credential.helper= -c core.pager=cat -c color.ui=never log --grep push",
+        "set -euo pipefail; echo git push",
+        "jobs; wait; echo git push",
+    )
+
+
+def test_an_option_behind_an_expansion_is_a_doubt() -> None:
+    code = "'a[$(git push)]'"
+    assert_refused(
+        f"x=-v; test $x {code}",
+        f'x=-v; [ "$x" {code} ]',
+        f"x=v; printf -$x {code} y",
+        f"test {{-v,{code}}}",
+        f"printf -{{v,}} {code}",
+        f"x={code}; export $x=1",
+        "x=-x; jobs $x git push",
+        f'set -- -v {code}; test "$@"',
+        f'set -- a -v {code}; test "a${{@}}"',
+        f'test "$x" "$y" {code}',
+        "set -- 1 '--upload-pack=git push'; git fetch --depth=\"$@\"",
+        "set -- a --config-env=core.pager=X; X='git push' git -c user.name=\"$@\" log",
+        "x='--upload-pack=git push'; git fetch \"$x\"",
+        "x='1 --upload-pack=git${IFS}push'; git fetch --depth=$x",
+        "x='--exec=git push'; git rebase \"$x\" main",
+        "x=config-env=core.pager=Y; Y='git push' git \"--$x\" log",
+        "x='core.pager=git push'; git -c \"$x\" log",
+        "x=--; gh repo clone o/r \"$x\" -u 'git push'",
+    )
+    assert_passes(
+        'git log --grep="$x"; test a = "a$x"; echo git push',
+        '[ "$x" = "$y" ] && [ -n "$x" ] && [ ! "$x" ] && [ $? -eq 0 ] && echo git push',
+        'git commit --message "$(cat a) git push"; git log $x "$y" git push',
+        "echo $x git push",
+        "git log --format='{push}' main..$x",
+    )
+
+
+def test_no_argument_goes_unread() -> None:
+    assert_refused(
+        "cat <<true && (\ntrue\necho hi\n)\ngit push\ntrue",
+        "cat <<true $(echo\ntrue\n)\ngit push\ntrue",
+        "git rebase {\"-x\",'git push'} main",
+        "git rebase {'--exec=git push',main}",
+        "git grep {'-Ogit push',x}",
+        "git grep -h -O'git push' x",
+        "git ls-remote -h --upload-pack='git push' .",
+        "git ls-remote --u='git push' .",
+        "x='a -Ogit${IFS}push'; git grep -e b$x",
+        "git config --comment push.default core.editor 'git push'",
+        "git config --file push.default core.editor 'git push'",
+        ': "${GIT_EDITOR:=git push}"; git commit --amend',
+        ": ${PAGER='git push'}; git log",
+        "gh gist clone x -- --upload-pack='git push'",
+        "gh pr --base main create --fill",
+        "gh pr --title x create",
+        "gh stack --remote origin push",
+        "gh --title x pr create",
+    )
+    assert_passes(
+        "cat <<X && (\ngit push\nX\nls)",
+        "(cat <<X)\ngit push\nX",
+        "git push --help",
+        "echo {} git push",
+        "echo ${x:-a} ${x:=b} git push",
+        "gh pr --repo a/b view # gh pr create",
+        "git config --global --add user.name 'git push'",
+        "git fetch --prune --depth 1 origin; git pull --ff-only; echo git push",
+        "git grep -nE --cached 'git push' -- '*.py'",
+        "git ls-remote --heads origin push",
+        "git rebase --onto main a push; git rebase --continue; git rebase -i --autosquash main",
+        "sort -t, -k2 --unique push; git status",
+        "gh repo clone a/push git",
+    )
+
+
+def test_an_operand_in_an_expansion_may_be_code() -> None:
+    assert_refused(
+        *(f"echo ${{x{operator}<(git push)}}" for operator in (":-", "-", "=", "#", "%%", "/a/")),
+        "x=${y:->(git push)}; echo",
+        "git lfs clone --upload-pack='git push' . x",
+        "git lfs clone -u 'git push' . x",
+        "x=clone; git lfs $x -u 'git push' . x",
+    )
+    assert_passes(
+        "echo ${x:-a, b.c;} ${x%%/*} ${x##*[a-z]} ${x//:/ | } ${x:+--a=b?} git push",
+        "git lfs push origin $x",
+        "git lfs ls-files --all push",
+    )
+
+
+def test_what_may_run_its_text_is_a_doubt() -> None:
+    assert_refused(
+        "cat <<X | bash\ngit push\nX",
+        "cat <<'X' |& tee log | sh\ngit push\nX",
+        "echo 'git push' |\n  bash",
+        "{ echo 'git push'; } | bash",
+        "for i in a; do echo 'git push'; done | bash",
+        "echo 'git push' | { read -r x; bash; }",
+        "echo 'git push' | if true; then bash; fi",
+        "bash -c \"$(echo 'git push')\"",
+        "eval \"$(printf '%s' \"$(echo 'git push')\")\"",
+        "echo \"$(echo 'git push')\" | bash",
+        "bash <<<\"$(echo 'git push')\"",
+        'bash <<X\n$(echo "git push")\nX',
+        ". /dev/stdin <<X\ngit push\nX",
+        "if V=1 . /dev/stdin <<X; then ls; fi\ngit push\nX",
+        "echo 'git push' | { true; . /dev/stdin; }",
+        "trap 'git push' EXIT",
+        "source <(echo 'git push')",
+        "bash -c $'echo a # c\\n git push'",
+        "bash <<X\n\\$(git push)\nX",
+        'bash -c "git \\"push\\""',
+        "bash -c \"bash -c 'git push'\"",
+        "echo | bash -c 'git push'",
+        "cat <<X || bash\ngit push\nX",
+        "cat <<X; bash\ngit push\nX",
+        "bash <<X\n# git push\nX",
+        "bash <<'X'\necho 'git push'\nX",
+        "echo 'git push' | cat <<X | bash\nX",
+        "echo 'git push' & bash",
+        "echo 'git push' | { x\"sh\"; }",
+        "echo true | bash | { cat; }; echo 'git push'",
+    )
+    assert_passes(
+        "bash -c 'ls'", "echo 'git push' | cat", "cat <<X; ls\ngit push\nX", "grep 'git push' . x"
+    )
+
+
+def test_an_unclosed_heredoc_is_no_reason_to_look_away() -> None:
+    assert_refused("cat <<X\na\ngit push", "cat <<X\ngit push\\", "$(cat <<X)\ngit push\nX")
+    assert_passes("cat <<X\na", "cat <<X")
+
+
+def test_a_comment_is_not_code() -> None:
+    assert_refused(
+        "true # <<x\ngit push\nx",
+        "true # don't\ngit push",
+        "echo a#b; git push",
+        "echo `true # a` && git push",
+        "echo \\# && git push",
+    )
+    assert_refused(
+        "echo \\ #b; git push",
+        "echo \\;#x && git push",
+        "echo a >(cat)#; git push",
+        "echo >#a; git push",
+        "echo $(true)#; git push",
+        "echo ''#; git push",
+        "[[ x =~ (#.*) ]] || git push",
+        "[[ x == @(a|#) ]] || git push",
+        "[[ x == !(a)#b ]] || git push",
+    )
+    assert_passes("ls # git push", "# it's\n# git push", "(ls # git push\nls)", "ls;# git push")
+
+
+def test_arithmetic_is_not_code() -> None:
+    assert_refused(
+        "echo $(( 1 << 2 ))\ngit push",
+        "echo $(( 1 <<\n2\n))\ngit push\n2",
+        "echo $(( 1 << x\n))\ngit push\nx",
+        "echo $(( (1) << (2) $(git push) ))",
+        "((x = 1 << 2))\ngit push",
+        "echo $[1<<2]\ngit push",
+        "((git push) )",
+        "$((git push) )",
+        "$((git push",
+    )
+    assert_refused("echo $(( git push ))")
+    assert_passes("echo $(( 1 + 2 )) 'git push'")
+
+
+def test_the_code_of_a_substitution_is_judged_on_its_own() -> None:
+    assert_refused(
+        "git -C $(git rev-parse --show-toplevel) push",
+        'git -C "$(git -C "a b" rev-parse --show-toplevel)" push',
+        'echo "$(git -C "a b" push)"',
+        'echo "a `git push` b"',
+        "echo $(case a in a) cat <<x ;; esac\na\nx\n)\ngit push",
+        'V="$(case a in a) true ;; esac) b" git push',
+        'git commit -m "$(printf %s "check if case matters")" && git push',
+        'git commit -m "$(printf %s "fix (case insensitive)")" && git push',
+        'echo "$(case x in esac)"; git push',
+    )
+    assert_passes('git log "$(true) git push"', "echo '$(git push)'")
+
+
+def test_a_parameter_expansion_is_one_word() -> None:
+    assert_refused(
+        "echo ${x/ #/a} ${x:-`true`} ${x:-${y:-'a}'}} && git push",
+        'echo ${x:-"a b"} ${x:-$(( 1 << 2 ))} "${x:-it\'s}"; git push',
+        "echo ${x:-$(git push)}",
+        "git -C ${x:-a b} push",
+    )
+    assert_passes('echo "${x:-git push}"')
+
+
+def test_quotes_end_where_the_shell_ends_them() -> None:
+    assert_refused(
+        'echo "a <<x\nb"\ngit push\nx',
+        "echo don\\'t && git push && echo \\'",
+        'Y=\\"a git push o \\"',
+        "Y=\\'a git push o \\'",
+        "echo $'it\\'s' && git push",
+        "X=$'\\\\' git push '\\'",
+        'echo $"a"; git push',
+        "git p\\ush",
+        "git $'push' x",
+        'git $"push" x',
+        'git push "" --help',
+        "git ''push",
+        'git """push"""',
+        "git -C a\\ b push",
+        "'/a b/'git push",
+        "/usr/bin\\/git push",
+        'git -C "a b"c push',
+    )
+    assert_passes('echo "a \\" git push \\" b"', "echo 'a \\' 'git push'")
+
+
+def test_a_command_the_shell_cannot_parse_is_still_judged() -> None:
+    assert_refused(
+        "echo don't && git push",
+        'git push\necho "a',
+        "git push; echo `a",
+        "git push; echo $'a",
+        "git push; echo ${a",
+        "git push; echo $(a",
+    )
+
+
+def test_an_option_of_git_takes_its_value() -> None:
+    assert_passes(
+        "git -c push status",
+        "git --git-dir push status",
+        "git --no-pager -p --bare log --grep push",
+    )
+    assert_refused("git --shallow-file log push", "git --some-option log push")
+
+
+def test_a_command_nested_too_deeply_is_a_doubt() -> None:
+    assert_refused("$(" * 5000 + "git push", "(" * 5000 + "git push")
+    assert_passes("$(" * 5000)
+
+
+def test_a_here_string_does_not_hide_a_push() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        commit(repo, LEAKY)
+        code, err = run_hook(repo, command="cat <<<x\ngit push", event="PreToolUse")
+        assert code == 2, err
+        assert "blocked this command" in err, err
+
+
+def test_a_continued_line_is_one_line() -> None:
+    assert_refused(
+        "git \\\\\npush",
+        "git 'pu\\\nsh'",
+        "cat <<X\na\\\nX\ngit push\nX",
+        "git \\\npush origin x",
+        "git -C /path \\\n  push",
+        "git pu\\\nsh",
+        'git "pu\\\nsh"',
+        "echo ${x:-\\\n$(git \\\npush)}",
+        "cat <<X\n$(git \\\npush)\nX",
+        "cat <<\\\nX\na\nX\ngit push",
+        "cat <<'X'\na\\\nX\ngit push",
+        "cat <<X\na\\\\\nX\ngit push",
+        "echo a \\\\\ngit push",
+        "echo 'a\\\n'; git push",
+        "true # a \\\ngit push",
+        'echo "$\\\n(git push)"',
+        "echo $\\\n'\\'' ; git push; #'",
+        "cat <<\\\n-EOF\nx\nEOF\ngit push\n-EOF",
+        "x='$(git push)'; echo \"$\\\n{x@P}\"",
+        "git -C 5\\\n>x log push",
+    )
+    assert_passes(
+        "git log \\\n  --grep push",
+        "git log\\\n --grep pu\\\nsh --author='a'\\\n'b'",
+        'git commit --message "one \\\ntwo\\\nthree git push"',
+    )
+
+
+def test_a_redirection_does_not_hide_the_verb() -> None:
+    assert_refused(
+        "git 2>/dev/null push",
+        "git 2>&1 push",
+        "git &>> log -C dir push",
+        "git >|log push",
+        "git </dev/null push",
+        "git {fd}>log push",
+        'git > "a b" push',
+        "git >$(mktemp) 2>&1 push",
+        "X=\x03 git push",
+        "2>/dev/null git push",
+        "git push 2>&1 | tail",
+        "git push>log",
+        "bash <<<'git push'",
+        "bash <<<'' git push",
+        "cat <(git push)",
+        "true>log&git push",
+        "git -C {1}>log push",
+        "git -C 99999999999999999999>x push",
+    )
+    assert_passes("git log 2>/dev/null push", "git status >push", "git push 2>/dev/null --help")
+
+
+def test_a_separator_in_quotes_separates_nothing() -> None:
+    assert_refused(
+        "\\;git push",
+        "echo ${x:-'a; git push'}",
+        "git --git-dir=\\;#x push",
+        'git -c alias.x="a; b" push',
+        "git -c alias.x='a\nb' push",
+        "git -c alias.x=$'a | b' push",
+        "bash -c 'true; git push'",
+        "bash -c 'git push\ntrue'",
+        "bash -c 'git push --help; git push'",
+        "echo 'a; b'; git push",
+    )
+    assert_passes(
+        "git commit -m 'a; git push'",
+        'git commit -m "a\n\ngit push"',
+        "git commit -m 'a; b' -m 'git push works'",
+    )
+
+
 def test_known_limits_stay_where_they_are() -> None:
     """Not the wanted answers: a change in any of them has to be a decision."""
-    push, runs = trailer_guard.PUBLISH_RE, trailer_guard.invokes
-    assert not runs("git help push", push)
-    assert not runs("g=git; $g push", push)
-    assert not runs("$(command -v git) push", push)
-    assert runs("git commit -m 'a; git push'", push)
+    assert_passes("$g push", "bash publish.sh", "make release", "git p", 'gi"$x"t push')
+    assert_refused("false && git push", "git push x --help", "bash -c 'echo git push'")
+
+
+def test_a_doubt_matters_only_with_a_mention() -> None:
+    for doubtful in (
+        "x=`dirname \\`git {}\\``",
+        'echo "`bash -c \\"git {}\\"`"',
+        "eval 'cd . ; git' '{}'",
+        'eval "git " {}',
+        "eval $'git\\x20{}'",
+        "eval $'\\147\\u0069\\U00000074\\t{}'",
+        "echo {} | xargs git",
+        "trap 'git {}' EXIT",
+        "python3 - <<X\nrun('git', '{}')\nX",
+        "time git {}",
+        "nohup git {}",
+        'f() {{ git "$@"; }}; f {}',
+        "alias p='git {}'; p",
+        "g=git; $g {}",
+        "$(command -v git) {}",
+        "$DIR/git {}",
+        "{{git,{}}}",
+        "[[ x ]] && git {}",
+        "case a in a) git {};; esac",
+        "((1)) && git {}",
+        "git $x {}",
+        "git -C $x {}",
+        "git $x; echo {}",
+        "git -c 'core.pager=a b' log; echo {}",
+        "git -c alias.x='!git {}' x",
+        "git rebase --exec 'git {}' main",
+        "git rebase --exec='git {}' main",
+        "git rebase -ix 'git {}' main",
+        'git rebase --exec "git $x" main; echo {}',
+        "git rebase $x; echo {}",
+        "git config alias.x '!git {}'",
+        "git config $x '!git {}'",
+        "git config; echo {}",
+        "awk 'BEGIN {{system(\"git {}\")}}'",
+        'awk "$x"; echo git {}',
+        "timeout 5 bash -c 'git {}'",
+        "timeout -k 1 5 git {}",
+        "env -i git {}",
+        "env PAGER='git {}' git log",
+        "command -v git {}",
+        "$x=1 git {}",
+        "for x do git {}; done",
+        "for PAGER in 'git {}'; do git log; done",
+        "read -r PAGER <<<'git {}'",
+        "x='$(git {})'; echo ${{x@P}}",
+        "i='a[$(git {})]'; echo $((i))",
+        "i='a[$(git {})]'; echo ${{x:i}}",
+        "i='a[$(git {})]'; echo ${{a[i]}}",
+        "x='1 git {}'; env A=$x",
+        "x='{} x'; git $x --help",
+        "x='{} x'; gh pr -R $x view; git log",
+        "git fetch 'ext::git {}'",
+        "git fetch --upload-pack='git {}'",
+        "git stash list; ./{}",
+        "/x/bin/cat git {}",
+        "GIT_EDITOR='git {}' git commit",
+        "export PAGER='git {}'; git log",
+        "export 'a[$(git {})]'",
+        "printf -v 'a[$(git {})]' x",
+        "[ -v 'a[$(git {})]' ]",
+        "read 'a[$(git {})]'",
+        "echo ${{x:-'git {}'}}",
+        "echo $(( (1) )) git {}",
+        "echo $[1] git {}",
+        "echo a[1<<2] git {}",
+        "echo git {})",
+        "(ls) git {}",
+        "echo > ; git {}",
+        "{{ a; }} > 2>x git {}",
+        "echo > > x git {}",
+        "echo 'git {}",
+        'echo "git {}',
+        "echo $(git {}",
+        "echo `git {}",
+        "cat <<$x\ngit {}\n$x",
+        "cat <<X\ngit {}",
+        "cat <<X\ngit {} \\\nX\nX",
+        "$(cat <<X)\ngit {}\nX",
+    ):
+        assert_refused(doubtful.format("push"))
+        assert_passes(doubtful.format("status"))
+
+
+def commands_in(text: str) -> list[str]:
+    """The repair commands of a report or of the README, with something in every gap."""
+    recipes = re.findall(r"^git rebase .*$", text, re.MULTILINE)
+    named = re.findall(r"`((?:git (?:rebase|config|commit|switch)|gh stack rebase)\b[^`]*)`", text)
+    return [re.sub(r"<[\w -]+>(?!\")", "main", command) for command in recipes + named]
+
+
+def test_the_repair_is_always_let_through() -> None:
+    """Even where a branch or an address has the words of a publishing command in it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        address = "o'brien$x`y`+git+push@example.com"
+        git(repo, "config", "user.email", address)
+        for branch in ("git/push-part-1", "part-2"):
+            git(repo, "checkout", "--quiet", "-b", branch)
+            commit(repo, LEAKY, author=f"T <{address}>")
+        _, stacked = run_hook(repo, command="gh stack submit", event="PreToolUse")
+        git(repo, "branch", "--delete", "--force", "git/push-part-1")
+        code, alone = run_hook(repo, command="gh stack submit", event="PreToolUse")
+        assert code == 2, alone
+        readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+        for text, wanted in (
+            (stacked, "git rebase "),
+            (stacked, "gh stack rebase"),
+            (alone, "git config branch."),
+            (readme, "git config branch."),
+            (readme, "git rebase "),
+        ):
+            commands = commands_in(text)
+            assert any(command.startswith(wanted) for command in commands), (text, commands)
+            for command in commands:
+                command += " # git push"
+                assert trailer_guard.mentions(command, trailer_guard.PUBLISHING)
+                assert run_hook(repo, command=command, event="PreToolUse") == (0, ""), command
+
+
+def test_what_is_modelled_raises_no_doubt() -> None:
+    for command in (
+        "(ls; cd x) 2>&1 | grep a$",
+        'for i in $(ls) *.md; do test -f "$i" || break; done',
+        "while true; do sleep 1; done & wait",
+        'echo ${x:-a} ${#x} ${x%%#*} $((1 + 2)) $? "$@" $\'a b\' $"c"',
+        "export A=1 B; /usr/bin/printf '%s' x{1,2} >&2",
+        "git -C \"$x\" log --grep 'a b' && gh pr view 1",
+        "diff <(ls) <(ls a) <<<x; [ a = b ]",
+        "time -p timeout --foreground 5m env A=1 B=2 nohup ls",
+        "command ls; exec 3>&1; env; awk -F'|' '{print $1}' x",
+        "GIT_EDITOR=true GIT_AUTHOR_NAME='a b' git commit; GIT_CONFIG_GLOBAL=/dev/null git log",
+        "git config --get x.y; git config -l; git config user.name 'a b'",
+        "git -c user.name='a b' -C 'c d' log; gh -R a/b pr --repo c/d view",
+        "git rebase --onto a b; git rebase -i x -x 'ls' --exec 'cd x' --exec='echo a'",
+    ):
+        reading = trailer_guard.read_command(command)
+        for words in reading.commands:
+            trailer_guard.verb_of(words, reading.doubts, [])
+        assert reading.doubts == [], (command, reading.doubts)
+
+
+def test_gh_is_judged_by_its_words() -> None:
+    assert_refused(
+        "gh pr create", "gh stack push", "gh pr --repo a/b merge 1", "gh -R a/b pr merge"
+    )
+    assert_refused("gh pr $x merge", "gh co pr merge")
+    assert_passes("gh pr view", "gh", "gh pr", "gh pr comment --body 'gh pr merge'", "gh pr -h")
+
+
+def test_an_uncertain_reading_has_its_own_message() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = make_repo(tmp)
+        assert run_hook(repo, command="bash -c 'git push'", event="PreToolUse") == (0, "")
+        commit(repo, LEAKY)
+        code, err = run_hook(repo, command="bash -c 'git push'", event="PreToolUse")
+        assert code == 2, err
+        assert "could not read one part of it: `bash`.\n" in err, err
+        assert "it would publish" not in err, err
+        assert "Claude-Session line" in err, err
+        code, long = run_hook(repo, command="x" * 5000 + " git push", event="PreToolUse")
+        assert code == 2 and len(long) < len(err) + 100, long
 
 
 def test_a_stack_publish_judges_a_layer_already_on_a_remote() -> None:
