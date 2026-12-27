@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Runnable check for lint-go.sh. Needs go 1.25+ and golangci-lint v2. Run: python3 test_lint_go.py"""
+"""Runnable check for lint-go.sh. Needs go 1.25+ and golangci-lint v2.
+
+Run: python3 test_lint_go.py
+"""
+
+from __future__ import annotations
 
 import fcntl
 import json
@@ -9,22 +14,30 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Final
 
-HOOK = Path(__file__).with_name("lint-go.sh")
+HOOK: Final[Path] = Path(__file__).with_name("lint-go.sh")
 
-CONFIG = 'version: "2"\nlinters:\n  default: none\n  enable:\n    - govet\n'
-BROKEN_CONFIG = 'version: "2"\nlinters:\n  default: none\n  enable:\n    - no-such-linter\n'
-DIRTY = 'package m\n\nimport "fmt"\n\nfunc F() { fmt.Printf("%d\\n", "x") }\n'
-CLEAN = 'package m\n\nimport "fmt"\n\nfunc F() { fmt.Println("x") }\n'
+CONFIG: Final[str] = 'version: "2"\nlinters:\n  default: none\n  enable:\n    - govet\n'
+BROKEN_CONFIG: Final[str] = (
+    'version: "2"\nlinters:\n  default: none\n  enable:\n    - no-such-linter\n'
+)
+DIRTY: Final[str] = 'package m\n\nimport "fmt"\n\nfunc F() { fmt.Printf("%d\\n", "x") }\n'
+CLEAN: Final[str] = 'package m\n\nimport "fmt"\n\nfunc F() { fmt.Println("x") }\n'
 
 
-def make_module(tmp, source, config=CONFIG, subdir="", name="mod"):
+def make_module(
+    tmp: str | Path, source: str, config: str = CONFIG, subdir: str = "", name: str = "mod"
+) -> Path:
     """Git repo with the config at its top and a Go module in subdir; returns the module's m.go."""
     root = Path(tmp) / name
     module = root / subdir
     module.mkdir(parents=True)
-    subprocess.run(["git", "init", "--quiet", str(root)], check=True,
-                   env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
+    subprocess.run(
+        ["git", "init", "--quiet", str(root)],
+        check=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+    )
     (root / ".golangci.yaml").write_text(config)
     (module / "go.mod").write_text("module example.com/m\n\ngo 1.22\n")
     path = module / "m.go"
@@ -32,21 +45,30 @@ def make_module(tmp, source, config=CONFIG, subdir="", name="mod"):
     return path
 
 
-def run_hook(path, tmpdir, path_prefix=None):
-    # golangci-lint locks $TMPDIR/golangci-lint.lock; a private TMPDIR keeps the test off the real one.
+def run_hook(path: str | Path, tmpdir: str, path_prefix: str | None = None) -> str:
+    # golangci-lint locks $TMPDIR/golangci-lint.lock; a private TMPDIR keeps the test
+    # off the real one.
     env = {**os.environ, "TMPDIR": tmpdir}
     if path_prefix:
         env["PATH"] = f"{path_prefix}:{env['PATH']}"
-    result = subprocess.run([str(HOOK)], input=json.dumps({"tool_input": {"file_path": str(path)}}),
-                            env=env, capture_output=True, text=True,
-                            timeout=60, check=False)
+    result = subprocess.run(
+        [str(HOOK)],
+        input=json.dumps({"tool_input": {"file_path": str(path)}}),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     assert result.returncode == 0, result.stderr
     if not result.stdout.strip():
         return ""
-    return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    context: object = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert isinstance(context, str), result.stdout
+    return context
 
 
-def test_lock_held_by_another_run_is_surfaced():
+def test_lock_held_by_another_run_is_surfaced() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY)
         with open(Path(tmpdir) / "golangci-lint.lock", "a") as lock:
@@ -56,7 +78,7 @@ def test_lock_held_by_another_run_is_surfaced():
         assert "parallel golangci-lint is running" in context, repr(context)
 
 
-def test_failed_run_is_surfaced():
+def test_failed_run_is_surfaced() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY, config=BROKEN_CONFIG)
         context = run_hook(path, tmpdir)
@@ -64,7 +86,7 @@ def test_failed_run_is_surfaced():
         assert "no-such-linter" in context, repr(context)
 
 
-def test_run_without_json_is_surfaced():
+def test_run_without_json_is_surfaced() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY)
         fake = Path(tmpdir) / "golangci-lint"
@@ -74,9 +96,13 @@ def test_run_without_json_is_surfaced():
         assert context.startswith("golangci-lint failed (exit 0)"), repr(context)
 
 
-def test_issues_kept_when_the_run_also_logs_an_error():
+def test_issues_kept_when_the_run_also_logs_an_error() -> None:
     # An empty importas package makes golangci-lint log an error and exit 7 after a full report.
-    config = CONFIG + '    - importas\n  settings:\n    importas:\n      alias:\n        - pkg: ""\n          alias: x\n'
+    config = (
+        CONFIG
+        + "    - importas\n  settings:\n    importas:\n      alias:\n"
+        + '        - pkg: ""\n          alias: x\n'
+    )
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY, config=config)
         context = run_hook(path, tmpdir)
@@ -84,33 +110,34 @@ def test_issues_kept_when_the_run_also_logs_an_error():
         assert "exit 7" in context, repr(context)
 
 
-def test_clean_package_stays_silent():
+def test_clean_package_stays_silent() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, CLEAN)
         assert run_hook(path, tmpdir) == ""
 
 
-def test_package_excluded_by_build_tags_stays_silent():
+def test_package_excluded_by_build_tags_stays_silent() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, CLEAN).parent / "gen" / "gen.go"
         path.parent.mkdir()
         path.write_text("//go:build ignore\n\npackage main\n\nfunc main() {}\n")
         context = run_hook(path, tmpdir)
         assert context == "", repr(context)
-        # Same path with a lintable file next to it: the silence above comes from the build tags, not a skipped run.
+        # Same path with a lintable file next to it: the silence above comes from the build tags,
+        # not a skipped run.
         (path.parent / "dirty.go").write_text(DIRTY)
         context = run_hook(path, tmpdir)
         assert "gen/dirty.go:5" in context, repr(context)
 
 
-def test_module_nested_below_the_git_toplevel_is_linted():
+def test_module_nested_below_the_git_toplevel_is_linted() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY, subdir="sub")
         context = run_hook(path, tmpdir)
         assert "sub/m.go:5" in context, repr(context)
 
 
-def test_file_reached_through_a_symlink_is_linted():
+def test_file_reached_through_a_symlink_is_linted() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY)
         link = Path(tmp) / "link"
@@ -119,7 +146,7 @@ def test_file_reached_through_a_symlink_is_linted():
         assert "m.go:5" in context, repr(context)
 
 
-def test_edit_at_the_module_root_lints_only_its_own_package():
+def test_edit_at_the_module_root_lints_only_its_own_package() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, CLEAN)
         sub = path.parent / "sub" / "d.go"
@@ -131,7 +158,7 @@ def test_edit_at_the_module_root_lints_only_its_own_package():
         assert "sub/d.go:5" in context, repr(context)
 
 
-def test_directory_go_wildcards_skip_stays_silent_but_its_children_do_not():
+def test_directory_go_wildcards_skip_stays_silent_but_its_children_do_not() -> None:
     # go skips a pattern root named testdata, ".x" or "_x", never its parents.
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         module = make_module(tmp, CLEAN).parent
@@ -147,7 +174,7 @@ def test_directory_go_wildcards_skip_stays_silent_but_its_children_do_not():
                     assert context == "", (rel, context)
 
 
-def test_symlink_from_outside_the_module_to_a_package_is_linted():
+def test_symlink_from_outside_the_module_to_a_package_is_linted() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, CLEAN).parent / "a" / "x.go"
         path.parent.mkdir()
@@ -158,7 +185,7 @@ def test_symlink_from_outside_the_module_to_a_package_is_linted():
         assert "a/x.go:5" in context, repr(context)
 
 
-def test_file_outside_any_go_module_stays_silent():
+def test_file_outside_any_go_module_stays_silent() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY)
         (path.parent / "go.mod").unlink()
@@ -166,14 +193,14 @@ def test_file_outside_any_go_module_stays_silent():
         assert context == "", repr(context)
 
 
-def test_module_root_with_a_skipped_name_is_linted():
+def test_module_root_with_a_skipped_name_is_linted() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY, subdir="_m")
         context = run_hook(path, tmpdir)
         assert "_m/m.go:5" in context, repr(context)
 
 
-def test_repository_root_with_a_skipped_name_inside_an_enclosing_module_is_linted():
+def test_repository_root_with_a_skipped_name_inside_an_enclosing_module_is_linted() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         outer = Path(tmp) / "outer"
         outer.mkdir()
@@ -184,7 +211,7 @@ def test_repository_root_with_a_skipped_name_inside_an_enclosing_module_is_linte
         assert "m.go:5" in context, repr(context)
 
 
-def test_workspace_runs_from_its_go_work_directory():
+def test_workspace_runs_from_its_go_work_directory() -> None:
     # relative-path-mode wd resolves exclusions.paths against the working directory.
     # realpath: wd mode relativizes against the resolved cwd, a symlinked tmp would add "../" hops.
     config = CONFIG.replace('version: "2"\n', 'version: "2"\nrun:\n  relative-path-mode: wd\n')
@@ -201,7 +228,7 @@ def test_workspace_runs_from_its_go_work_directory():
         assert "svc/b/x.go:5" in context, repr(context)
 
 
-def test_repository_config_wins_over_an_enclosing_module_config():
+def test_repository_config_wins_over_an_enclosing_module_config() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         outer = Path(tmp) / "outer"
         outer.mkdir()
@@ -213,7 +240,7 @@ def test_repository_config_wins_over_an_enclosing_module_config():
         assert "m.go:5" in context and "govet" in context, repr(context)
 
 
-def test_toplevel_stays_the_working_directory_when_go_work_or_go_mod_is_above_it():
+def test_toplevel_stays_the_working_directory_when_go_work_or_go_mod_is_above_it() -> None:
     # gitroot mode needs a git repo in the working directory; the excluded x.go proves the base.
     config = CONFIG.replace('version: "2"\n', 'version: "2"\nrun:\n  relative-path-mode: gitroot\n')
     config += "  exclusions:\n    paths:\n      - ^x\\.go$\n"
@@ -232,14 +259,20 @@ def test_toplevel_stays_the_working_directory_when_go_work_or_go_mod_is_above_it
             assert "m.go:5" in context and "x.go" not in context, (layout, context)
 
 
-def test_go_mod_ignore_paths_stay_silent():
+def test_go_mod_ignore_paths_stay_silent() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         module = make_module(tmp, CLEAN).parent
         # /pkg/foo is the leading-slash case from go's own cmd/go/testdata/script/list_ignore.txt.
         ignore = "ignore (\n\t./gen/\n\tthird\n\t/pkg/foo\n)\n"
         (module / "go.mod").write_text("module example.com/m\n\ngo 1.25\n\n" + ignore)
-        cases = (("gen/p", ""), ("a/third/p", ""), ("b/gen", "b/gen/x.go:5"),
-                 ("pkg/foo", ""), ("x/pkg/foo", ""), ("pkg/foobar", "pkg/foobar/x.go:5"))
+        cases = (
+            ("gen/p", ""),
+            ("a/third/p", ""),
+            ("b/gen", "b/gen/x.go:5"),
+            ("pkg/foo", ""),
+            ("x/pkg/foo", ""),
+            ("pkg/foobar", "pkg/foobar/x.go:5"),
+        )
         for rel, expected in cases:
             path = module / rel / "x.go"
             path.parent.mkdir(parents=True)
@@ -251,7 +284,7 @@ def test_go_mod_ignore_paths_stay_silent():
                 assert context == "", (rel, context)
 
 
-def test_skips_follow_the_directory_as_the_file_path_names_it():
+def test_skips_follow_the_directory_as_the_file_path_names_it() -> None:
     # go judges a pattern root by the name it is given, not by a symlink's target.
     # realpath: only a path that lies under the toplevel as written keeps its own names.
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
@@ -261,7 +294,14 @@ def test_skips_follow_the_directory_as_the_file_path_names_it():
             (module / real).mkdir(parents=True)
             (module / real / "x.go").write_text(DIRTY.replace("package m", "package x"))
             (module / link).symlink_to(module / real)
-        named = {"fixtures": True, "pkg/testdata": False, "_l2": False, "real2": True, "a/p": True, "gen/p": False}
+        named = {
+            "fixtures": True,
+            "pkg/testdata": False,
+            "_l2": False,
+            "real2": True,
+            "a/p": True,
+            "gen/p": False,
+        }
         (module / "a").unlink()
         (module / "a").symlink_to(module / "gen")
         for rel, linted in named.items():
@@ -272,7 +312,7 @@ def test_skips_follow_the_directory_as_the_file_path_names_it():
                 assert context == "", (rel, context)
 
 
-def test_dot_segments_in_file_path_are_not_a_skipped_name():
+def test_dot_segments_in_file_path_are_not_a_skipped_name() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(os.path.realpath(tmp), CLEAN).parent / "c" / "x.go"
         path.parent.mkdir()
@@ -284,7 +324,7 @@ def test_dot_segments_in_file_path_are_not_a_skipped_name():
         assert "c/x.go:5" in context, repr(context)
 
 
-def test_module_missing_from_go_work_is_linted_on_its_own():
+def test_module_missing_from_go_work_is_linted_on_its_own() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(tmp, DIRTY, subdir="tools")
         root = path.parent.parent
@@ -296,7 +336,7 @@ def test_module_missing_from_go_work_is_linted_on_its_own():
         assert "tools/m.go:5" in context, repr(context)
 
 
-def test_symlink_into_another_module_is_judged_on_its_resolved_path():
+def test_symlink_into_another_module_is_judged_on_its_resolved_path() -> None:
     # go's InDir falls back to the resolved path; the "T" above the repo must not match "ignore T".
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         top = Path(os.path.realpath(tmp)) / "T"
@@ -317,7 +357,7 @@ def test_symlink_into_another_module_is_judged_on_its_resolved_path():
         assert context == "", repr(context)
 
 
-def test_dot_segments_are_cleaned_before_the_name_check():
+def test_dot_segments_are_cleaned_before_the_name_check() -> None:
     with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as tmpdir:
         path = make_module(os.path.realpath(tmp), CLEAN).parent / "_c" / "x.go"
         path.parent.mkdir()
