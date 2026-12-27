@@ -1,6 +1,6 @@
 # trailer-guard
 
-Guards the trailers of your own commits on the current branch before CI or a reviewer does. It catches two things: a commit that lost its `Signed-off-by` and a commit carrying a `Claude-Session:` line. It reports them after a command that writes, moves or publishes commits, and blocks the commands that would publish the branch while they remain.
+Guards the trailers of your own commits before CI or a reviewer does. It catches two things: a commit that lost its `Signed-off-by` and a commit carrying a `Claude-Session:` line. It reports them after a command that writes, moves or publishes commits, and blocks commands that would publish the branch while they remain.
 
 ## Why these two
 
