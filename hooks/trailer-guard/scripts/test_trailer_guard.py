@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -1924,6 +1925,47 @@ def test_gh_is_judged_by_its_words() -> None:
     assert_passes("gh pr view", "gh", "gh pr", "gh pr comment --body 'gh pr merge'", "gh pr -h")
 
 
+def test_every_command_that_sends_commits_away_is_guarded() -> None:
+    assert_refused(
+        "gh pr new --fill",
+        "gh pr -R a/b new",
+        "gh repo create a/b --source . --push",
+        "gh repo new --private --source=. --remote up --push=true",
+        "gh repo $x a/b --push; gh repo create",
+        "gh skill publish --tag v1.0.0",
+        "gh skills publish",
+        "git http-push https://example.com/r.git main",
+        "git cvsexportcommit -c HEAD",
+        "git svn commit-diff -r1 HEAD~1 HEAD",
+        "bash -c 'gh repo create a/b --push'",
+        "bash -c 'gh pr -R a/b new'",
+        "bash -c 'gh repo new a/b --push'",
+    )
+    assert_passes(
+        "gh pr new --help",
+        "gh repo create a/b --public",
+        "gh repo create a/b --source . --push=false",
+        "gh repo create --help",
+        "gh repo clone a/push new",
+        "bash -c 'gh repo create a/b'",
+        "bash -c 'gh pr view 1'\necho a new pr of gh",
+        "gh release create v1 --notes push",
+        "gh repo sync",
+        "gh gist create push.txt",
+        "git bundle create push.bundle main",
+        "git request-pull main origin",
+    )
+
+
+def test_a_long_line_of_common_words_is_read_in_time() -> None:
+    line = "echo " + "gh repo new " * 2000
+    start = time.monotonic()
+    for end, answer in (("", Answer.NO), ("push", Answer.UNSURE)):
+        command = f"make; {line}{end}"
+        assert trailer_guard.invokes(command, trailer_guard.PUBLISHING)[0] is answer, end
+    assert time.monotonic() - start < 5
+
+
 def test_an_uncertain_reading_has_its_own_message() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_repo(tmp)
@@ -1983,6 +2025,9 @@ NAMED = (
     "cd {} && make && git push",
     "timeout 60 bash -c 'git -C {} push'",
     "sudo git --git-dir={}/.git push",
+    "gh repo create a/b --source {} --push",
+    "gh repo create a/b --push -s {}",
+    "gh repo new a/b --push --source={}",
 )
 
 
@@ -2051,6 +2096,7 @@ def test_a_path_that_is_not_written_out_is_not_followed() -> None:
             f"cd {above} && cd repo && git push",
             f"bash -c 'cd {above}; git -C repo push'",
             f"GIT_DIR={leaky}/.git git push",
+            f"gh skill publish {leaky}",
             'cd "$d" && git push',
             f"d={leaky}; git push",
             f'a={above}; d="$a/repo"; cd "$d" && git push',
@@ -2092,6 +2138,7 @@ REACHED = (
     "d='{}'; cd $d/* && git push",
     "for d in {} '{}'; do git -C \"$d\" push; done",
     "bash -c 'cd {} && git push'",
+    "gh repo create x --push --source '{}'",
 )
 
 

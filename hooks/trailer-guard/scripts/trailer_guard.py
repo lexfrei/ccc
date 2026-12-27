@@ -17,9 +17,7 @@ Two hook events, one script, told apart by `hook_event_name`:
   repeats a report the author is already looking at, once per command until
   the commit is repaired.
 - PreToolUse before a command that publishes commits (`git push`,
-  `git send-email`, `git send-pack`, `git imap-send`, `git subtree push`,
-  `git svn dcommit|set-tree`, `git p4 submit`, `gh pr create|ready|merge`,
-  `gh stack submit|sync|push|merge|link`): deny it
+  `gh pr create`, `gh stack submit` and the like, all in PUBLISHING): deny it
   while defects remain (exit 2). The repair commands themselves (amend,
   rebase, status, log, `gh stack rebase`) are not blocked over defects,
   otherwise the guard would stand between the author and the fix.
@@ -106,12 +104,20 @@ STACK_PUBLISHING: Final[Verbs] = frozenset(
     ("gh", "stack", verb) for verb in ("submit", "sync", "push", "merge", "link")
 )
 PUBLISHING: Final[Verbs] = STACK_PUBLISHING | {
-    *(("git", verb) for verb in ("push", "send-email", "send-pack", "imap-send")),
+    *(("git", verb) for verb in ("push", "send-email", "send-pack", "imap-send", "http-push")),
+    ("git", "cvsexportcommit"),
     ("git", "subtree", "push"),
     ("git", "svn", "dcommit"),
     ("git", "svn", "set-tree"),
+    ("git", "svn", "commit-diff"),
     ("git", "p4", "submit"),
-    *(("gh", "pr", verb) for verb in ("create", "ready", "merge")),
+    *(("gh", "pr", verb) for verb in ("create", "new", "ready", "merge")),
+    # The last word stands for the option.
+    ("gh", "repo", "create", "push"),
+    ("gh", "repo", "new", "push"),
+    # It pushes the commits the remote lacks before it makes a release.
+    ("gh", "skill", "publish"),
+    ("gh", "skills", "publish"),
 }
 # What the PostToolUse arm fires after: a command that can change the answer.
 # These create commits, rewrite them, or move HEAD onto different ones, so the
@@ -281,6 +287,7 @@ GIT_FLAG_RE: Final[re.Pattern[str]] = re.compile(
 )
 GH_VALUE_OPTIONS: Final[frozenset[str]] = frozenset(("-R", "--repo"))
 GH_FLAG_RE: Final[re.Pattern[str]] = re.compile(r"--repo=.*")
+PUSH_OPTION_RE: Final[re.Pattern[str]] = re.compile(r"--push(?:=(?![fF0]).*)?")
 # Right after the verb, a help flag makes the command print its help and nothing
 # else. Further along it may be the value of another option, as in
 # `git push --push-option --help`, and that one publishes.
@@ -298,8 +305,8 @@ IDLE_VALUES: Final[tuple[str, ...]] = ("", ":", "true", "cat", "/dev/null")
 # between two of them.
 WRITTEN: Final[str] = r"""((?:"[^"\n;&|()<>]*"|'[^'\n;&|()<>]*'|\\.|[^\s\\"'`;&|()<>])+)"""
 PLACE_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?:\b(?:cd|pushd)(?:[ \t]+-[-\w]+)*[ \t]+|-C[ \t]*|--(?:git-dir|work-tree)[= \t][ \t]*)"
-    + WRITTEN
+    r"(?:\b(?:cd|pushd)(?:[ \t]+-[-\w]+)*[ \t]+|-C[ \t]*|--(?:git-dir|work-tree)[= \t][ \t]*"
+    r"|\bgh[ \t]+repo[ \t]+(?:create|new)\b[^\n;&|]*?[ \t](?:--source[= \t]|-s)[ \t]*)" + WRITTEN
 )
 SETTING_RE: Final[re.Pattern[str]] = re.compile(rf"\b(\w+)={WRITTEN}")
 VARIABLE_RE: Final[re.Pattern[str]] = re.compile(r"\$\{?(\w+)\}?")
@@ -764,10 +771,12 @@ def subcommand(
         verb = verb[:2]
     if verb in CHANGING and len(rest) >= len(verb) and rest[len(verb) - 1].text in HELP_FLAGS:
         return (name, *HELP_FLAGS[:1])
+    if verb[:2] == ("gh", "repo") and any(PUSH_OPTION_RE.fullmatch(word.text) for word in rest):
+        verb = (*verb, *(word.text for word in rest[1:2]), "push")
     if verb in PUBLISHING:
         return verb
     known = MODELLED.git if name == "git" else MODELLED.gh
-    has_group = verb[1] in ("pr", "stack") and len(rest) > 1
+    has_group = verb[1] in ("pr", "repo", "stack") and len(rest) > 1
     if verb[1] not in known or (has_group and UNKNOWN in rest[1].text):
         doubts.append(f"`{' '.join(verb).replace(UNKNOWN, '$')}`")
     rest = rest[1:]
@@ -819,11 +828,28 @@ def without_exec(words: list[Word], doubts: list[str], scripts: list[str]) -> li
 
 
 def mentions(command: str, verbs: Verbs) -> bool:
-    """Whether every word of one of the verbs is in the text, in whatever order."""
+    """Whether every word of one of the verbs is in the text, mostly in whatever order."""
     decoded = ESCAPE_RE.sub(unescaped, command)
     text = "\n".join([command, *(QUOTING_RE.sub("", form) for form in (command, decoded))])
     words = {word: re.search(rf"\b{word}\b", text, re.I) for verb in verbs for word in verb}
-    return any(all(words[word] for word in verb) for verb in verbs)
+    # `new` is too common a word to count wherever it is.
+    return any(
+        any(in_order(verb, line) for line in text.split("\n"))
+        if "new" in verb
+        else all(words[word] for word in verb)
+        for verb in verbs
+    )
+
+
+def in_order(words: tuple[str, ...], line: str) -> bool:
+    # One pattern with `.*` between the words takes minutes on a long line.
+    at = 0
+    for word in words:
+        found = re.compile(rf"\b{word}\b", re.I).search(line, at)
+        if not found:
+            return False
+        at = found.end()
+    return True
 
 
 def unescaped(found: re.Match[str]) -> str:
