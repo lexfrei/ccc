@@ -330,6 +330,13 @@ def test_refusals(
     assert capsys.readouterr().err == message + "\n"
 
 
+def test_malformed_command_line_is_not_a_trust_failure(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        pa.main(["image.png", "--scale-px", "50"])
+    assert stopped.value.code == 1
+    assert "arguments are required: --scale-nm" in capsys.readouterr().err
+
+
 def test_the_input_image_is_never_an_output(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

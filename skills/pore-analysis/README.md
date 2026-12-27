@@ -29,7 +29,7 @@ python3 skills/pore-analysis/scripts/pore_analysis.py image.png --scale-px 68.5 
 | `overlay.png` | Segmented regions coloured over the image |
 | `defect_map.png`, `order_map.png` | Voronoi coordination and local \|psi6\|; written only when ordering is available |
 
-Exit code 0 means the numbers passed the trust check, 2 means they contradict physics or each other, 1 means there is nothing to report; an unreadable image or a crash on unusable options also ends with 1, with a traceback. A malformed command line also exits with 2, because that is what argparse does; it prints a usage line and no report.
+Exit code 0 means the numbers passed the trust check, 2 means they contradict physics or each other, 1 means there is nothing to report: a malformed command line, an unusable image, or no measurable pores.
 
 ## How it measures
 

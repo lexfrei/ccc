@@ -28,7 +28,7 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -173,8 +173,16 @@ class Summary:
     voltage: float
 
 
+class OptionParser(argparse.ArgumentParser):
+    """argparse exits with 2 on a malformed command line; here 2 means a failed trust check."""
+
+    def error(self, message: str) -> NoReturn:
+        self.print_usage(sys.stderr)
+        self.exit(1, f"{self.prog}: error: {message}\n")
+
+
 def parse_options(argv: Sequence[str] | None) -> Options:
-    parser = argparse.ArgumentParser(description="Pore morphometry compute core.")
+    parser = OptionParser(description="Pore morphometry compute core.")
     parser.add_argument("image")
     parser.add_argument(
         "--scale-px",
