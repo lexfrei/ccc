@@ -29,6 +29,7 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from io import TextIOWrapper
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, NoReturn, Protocol
 
 import numpy as np
@@ -792,7 +793,7 @@ def run(options: Options) -> int:
     warnings = trust_warnings(summary)
     report = format_report(summary, options, warnings)
     print(report)
-    with open(os.path.join(options.outdir, "pore_report.txt"), "w") as file:
+    with open(os.path.join(options.outdir, "pore_report.txt"), "w", encoding="utf-8") as file:
         file.write(report + "\n")
     write_csv(os.path.join(options.outdir, "pores.csv"), pores)
     if options.figures:
@@ -805,6 +806,9 @@ def run(options: Options) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # The report has characters some terminal encodings lack; losing one must not lose the run.
+    if isinstance(sys.stdout, TextIOWrapper):
+        sys.stdout.reconfigure(errors="backslashreplace")
     try:
         return run(parse_options(argv))
     except AnalysisError as error:

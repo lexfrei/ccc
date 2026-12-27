@@ -10,6 +10,7 @@ exit-code contract holds (0 ok / 2 trust-check failed).
 
 from __future__ import annotations
 
+import io
 import runpy
 import sys
 from collections.abc import Callable, Sequence
@@ -128,7 +129,7 @@ def test_main_clean_image_exit0(tmp_path: Path) -> None:
     out = tmp_path / "out"
     rc = run_main(img, out, "--no-figures")
     assert rc == 0
-    report = (out / "pore_report.txt").read_text()
+    report = (out / "pore_report.txt").read_text(encoding="utf-8")
     # Round pores: tilt must NOT be inferred from orientation noise.
     assert "near-circular" in report
     assert "sample tilt" not in report.split("near-circular")[0][-200:]
@@ -141,7 +142,7 @@ def test_main_bad_scale_triggers_trust_check(tmp_path: Path) -> None:
     # scale-px far too large -> interpore distance below the 50 nm floor.
     rc = run_main(img, out, "--no-figures", scale_px="200")
     assert rc == 2
-    assert "TRUST CHECK FAILED" in (out / "pore_report.txt").read_text()
+    assert "TRUST CHECK FAILED" in (out / "pore_report.txt").read_text(encoding="utf-8")
 
 
 def test_gr_reported_in_output(tmp_path: Path) -> None:
@@ -149,7 +150,7 @@ def test_gr_reported_in_output(tmp_path: Path) -> None:
     make_image(str(img))
     out = tmp_path / "out"
     run_main(img, out, "--no-figures")
-    assert "g(r) shells:" in (out / "pore_report.txt").read_text()
+    assert "g(r) shells:" in (out / "pore_report.txt").read_text(encoding="utf-8")
 
 
 # --- one small image, measured end to end ---------------------------------- #
@@ -238,7 +239,7 @@ def test_report_and_csv_are_pinned(
 ) -> None:
     out = tmp_path / "out"
     assert run_main(small_image, out, "--no-figures", "--zones") == 0
-    assert (out / "pore_report.txt").read_text() == REPORT
+    assert (out / "pore_report.txt").read_text(encoding="utf-8") == REPORT
     assert capsys.readouterr().out == f"{REPORT}\nOutputs in: {out}\n"
     # Rows follow the top-left pixel of each pore; the disk cut by the top edge has none.
     assert (out / "pores.csv").read_bytes().decode().split("\r\n") == [
@@ -273,7 +274,7 @@ def test_two_pores_have_no_ordering_and_no_maps(tmp_path: Path) -> None:
     image = save(tmp_path / "two.png", pa.to_ubyte(draw_disks([(50, 40, 9), (50, 80, 9)])))
     out = tmp_path / "out"
     run_main(image, out, "--zones")
-    report = (out / "pore_report.txt").read_text()
+    report = (out / "pore_report.txt").read_text(encoding="utf-8")
     assert "  unavailable — degenerate/too-few pore centroids" in report
     assert "Ordering by horizontal third" not in report
     assert {path.name for path in out.glob("*.png")} == {"histograms.png", "overlay.png"}
@@ -545,6 +546,26 @@ def test_zone_without_a_closed_cell_is_left_out(small_image: Path) -> None:
     only_left = np.where(summary.centers_px[:, 0] < 45, 6, -1)
     lines = pa.zone_lines(replace(summary, coordination=only_left))
     assert [line.split(":")[0].strip() for line in lines[2:]] == ["left"]
+
+
+def test_report_survives_a_narrow_terminal_encoding(
+    small_image: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    terminal = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(terminal, encoding="latin-1"))
+    assert run_main(small_image, tmp_path, "--no-figures") == 0
+    sys.stdout.flush()
+    assert b"near-circular \\u2014 axis" in terminal.getvalue()
+    assert "near-circular — axis" in (tmp_path / "pore_report.txt").read_text(encoding="utf-8")
+
+
+def test_output_can_go_to_a_plain_text_buffer(
+    small_image: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    buffer = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buffer)
+    assert run_main(small_image, tmp_path, "--no-figures") == 0
+    assert buffer.getvalue().startswith(REPORT[:60])
 
 
 # --- the file as a program, and on an old SciPy ---------------------------- #
