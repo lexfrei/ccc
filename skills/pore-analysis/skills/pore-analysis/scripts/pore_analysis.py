@@ -480,8 +480,11 @@ def pair_correlation(
         g = hist / (rho * n * np.pi * r * (edges[1] - edges[0]))
         g = np.nan_to_num(g)
         noise = 1 / np.sqrt(rho * n * np.pi * r * (edges[1] - edges[0]))
+    # Shells of equal height compete for one place; without rounding the last bit picks the winner.
     peaks: IntArray = find_peaks(
-        g, height=1 + 3 * noise, distance=max(1, nbins * SHELL_GAP_PERIODS / RDF_PERIODS)
+        np.round(g, 9),
+        height=1 + 3 * noise,
+        distance=max(1, nbins * SHELL_GAP_PERIODS / RDF_PERIODS),
     )[0]
     return PairCorrelation(r, g, peaks)
 

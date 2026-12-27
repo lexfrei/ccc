@@ -637,6 +637,16 @@ def test_first_shell_of_a_perfect_lattice_is_the_lattice_constant(rounding: floa
     assert gr.r_px[gr.peaks[0]] == pytest.approx(24.0)
 
 
+@pytest.mark.parametrize("scale", [1, 19 / 7, 25 / 7, 5])
+def test_equal_shells_do_not_depend_on_rounding(scale: float) -> None:
+    # Separate pairs far apart: 7 at a distance of 35 bins and 8 at 40 give equal heights,
+    # because 7 / 35 = 8 / 40, and only one of two peaks this close is kept.
+    points = separate_pairs([35.0] * 7 + [40.0] * 8)
+    gr = pa.pair_correlation(points * scale, (1000 * scale, 15000 * scale), 120 * scale)
+    assert gr is not None
+    np.testing.assert_allclose(gr.r_px[gr.peaks] / scale, [40.0])
+
+
 def test_the_last_bin_is_complete() -> None:
     # Bins are 1 px wide and centred on whole numbers, so 120.4 belongs to the last one.
     gr = pa.pair_correlation(np.array([[0.0, 0.0], [120.4, 0.0]]), (200, 200), 120.0)
