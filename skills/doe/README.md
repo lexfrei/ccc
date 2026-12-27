@@ -44,15 +44,63 @@ Group testing and delta debugging for the "which of these 30 toggles breaks it" 
 
 The taguchi machinery pointed at optimization: pick values for several interacting knobs (limits, timeouts, pool sizes) in one designed experiment instead of one-knob-at-a-time sweeps. Prefers 3-level knobs to capture curvature, computes Taguchi S/N ratios per goal (minimize, maximize, hit-a-target) through the same `analyze.py`, picks each knob's best level column-wise, and requires a confirmation run of the predicted optimum — with a top-2 factorial (or fold-over, on 2-level arrays only) when interactions break additivity, and zoom rounds for continuous knobs.
 
+## Behaviour changes in 2.5.0
+
+Running a sheet (`run.py`):
+
+- `--dry-run` writes nothing. Together with `--redo` it used to erase the recorded results.
+- `--only` runs the missing repeats of the named rows and keeps what is recorded. It used to erase those rows; `--only 3 --redo` still does.
+- With `--timeout` a command runs in a session of its own, and a timeout, Ctrl-C, SIGTERM, SIGHUP or SIGQUIT also ends the processes it started, while `kill -9` on `run.py` leaves them running. This needs a POSIX system such as Linux or macOS. Such a command has no terminal, so it cannot ask for a password.
+- The command template, the `--metric` regex and, without `--shell`, the program are checked before anything runs or is cleared, so a typo with `--redo` no longer costs the recorded results. A field in the template is a factor name and nothing else.
+- A timed-out run is recorded as a fail, with `--metric` as well, and no longer ends the sweep with a traceback.
+- Output that is not valid text is accepted, stdout and stderr no longer run together into one number, and a measurement is recorded without rounding it to six digits.
+- A `--metric` capture that is empty, `nan` or infinite is refused with the run it came from, and so are `--repeats` below 1 and a `--timeout` of 0, below it, or above 2,000,000 seconds. A row named twice in `--only` runs once per sweep.
+
+The journal (`experiment.py`):
+
+- A damaged journal is refused with its path and the reason.
+- Saving replaces the file in one step, so an interrupted save keeps the previous version.
+- Blank outcomes, baselines and covariates are refused, a contradicting baseline is noticed in any pass/fail word the analysis knows, except `0` and `1`, which may be measurements, and pipes and line breaks no longer break the printed table.
+
+The analysis (`analyze.py`):
+
+- The byte order mark and empty trailing columns of a spreadsheet export are ignored. Repeated column names and values outside the named columns are refused.
+- `nan` and infinite outcomes and goals are refused, and an S/N ratio that is undefined says why. That includes repeats that are all equal under `--goal target`: three runs of 12.3 used to score about 315 dB because of a rounding error.
+- The permutation p no longer depends on the unit of the outcome. This changes p for outcomes around 1e-12 and smaller, and for some outcomes in the thousands and above, more often on Python before 3.12.
+- A column with a single value and a covariate with no spread are no longer accused, runs keep their numbers when others measured nothing, and the noise floor is no longer compared with deltas in dB.
+- In a sheet with a `result` column, names such as `time_limit` or `latency` are factors. They used to be read as further outcomes. A sheet exported earlier needs no changes.
+- When the array is too small for any effect to get below p 0.2, as an L4 is, the factors are no longer called free to set. The report says that the runs are too few and what would help. A factor of which only one level was measured is no longer called free either.
+- `minimize` and `maximize` refuse negative outcomes, whose sign they would lose.
+- Values below 0.1 keep four significant digits, a delta that rounding alone can produce prints as 0, and repeats are shown as recorded. Only the printed digits change, not the calculation.
+- Exact ties no longer depend on the unit of the outcome: tied factors are ranked in the order of the columns, of tied levels the report recommends the lowest number, or the first in the sheet for levels that are not numbers, a target equal to the lowest or highest measured mean is inside the range, and a covariate at exactly half of the largest delta is reported. The recommended level can differ from an earlier report where two levels tie.
+- A run with some failed repeats is described as such. It is still left out of the level means.
+
+Planning (`design.py` and `pairwise.py`):
+
+- For 21 of the 41 factor mixes that fit an array, the same `design.py` command prints a different sheet: the columns are now chosen so that as few groups of three as possible have one factor settled by the other two. Four 2-level factors are one such mix. `experiment.py new` designs the same sheets. An experiment already in the journal keeps its rows and can be finished and analyzed by them; do not fill a new sheet with its results, because the rows are different runs.
+- Under the sheet, `design.py` says which effects cannot be told apart from an interaction and what to do about it; `--json` has them as `confounded`. A sheet with nothing confounded has no such note.
+- An empty level, as in `opt=,a,b`, is refused instead of dropped. One trailing comma is still fine.
+- `design.py` refuses a factor named `run` or `result`, because the results CSV uses those names itself.
+- `--restarts` below 1 is refused by `pairwise.py`.
+
 ## Tests
 
-Stdlib only, no runner required:
+The scripts need Python 3.9 or later and only its standard library. The tests need no runner; from this directory:
 
 ```bash
 for t in skills/*/scripts/test_*.py; do (cd "$(dirname "$t")" && python3 "$(basename "$t")"); done
 ```
 
 `test_design.py` also pins the arrays printed in `taguchi/SKILL.md` to the ones `arrays.py` uses, so the prompt and the code cannot drift apart.
+
+Type checks and linting, from the same directory. The two script directories are separate import roots, so mypy takes them one at a time:
+
+```bash
+uvx mypy --strict skills/pairwise/scripts/*.py
+uvx mypy --strict skills/taguchi/scripts/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN skills
+uvx ruff format --isolated --line-length 100 --check skills
+```
 
 ## Extending
 

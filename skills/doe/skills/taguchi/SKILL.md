@@ -42,7 +42,7 @@ Smallest array that fits all factors:
 | ≤11 × 2-level | L12 | 12 | 2048 |
 | 1 × 2-level + ≤7 × 3-level | L18 | 18 | 4374 |
 
-Mixed 2- and 3-level factors: dummy treatment — a 2-level factor sits in a 3-level column with level 3 repeating level 1 (coverage holds, the repeated level just gets more runs). Its level means stay unbiased but rest on unequal run counts, so its Δ is noisier than the rest of the table — rank a dummy-treated factor against the others only when its effect clears the noise floor by a margin. Up to 4 factors total fit L9 this way at 9 runs; bigger mixes take L18. Extra columns beyond your factor count are simply left unassigned. Level counts that fit none of these shapes (a 4-level factor, uneven mixes) → the pairwise skill generates a covering array for arbitrary levels.
+Mixed 2- and 3-level factors: dummy treatment — a 2-level factor sits in a 3-level column with level 3 repeating level 1 (coverage holds, the repeated level just gets more runs). Its level means stay unbiased but rest on unequal run counts, so its Δ is noisier than the rest of the table — rank a dummy-treated factor against the others only when its effect clears the noise floor by a margin. Up to 4 factors total fit L9 this way at 9 runs; bigger mixes take L18. When the array has spare columns, `design.py` picks which ones to use: first the fewest groups where two factors settle the level of the third, then the lowest A3, a measure of how far two-factor interactions reach into main effects (generalized minimum aberration, Xu and Wu 2001). Complete confounding goes first because A3 alone would pick columns with more such groups than the leftmost ones have for 3 × 2-level + 5 × 3-level and for 2 × 2-level + 6 × 3-level; the price is that A3 of the former is 18.00 instead of the 17.88 of the leftmost columns. Level counts that fit none of these shapes (a 4-level factor, uneven mixes) → the pairwise skill generates a covering array for arbitrary levels.
 
 Do not assemble the sheet by hand. `scripts/design.py` picks the array, assigns the columns, applies the dummy treatment and prints the run sheet with concrete values:
 
@@ -50,6 +50,10 @@ Do not assemble the sheet by hand. `scripts/design.py` picks the array, assigns 
 python3 scripts/design.py "os=ubuntu,macos" "node=18,20" "lockfile=frozen,fresh"
 python3 scripts/design.py "gc=on,off" "pool=8,16,32" "batch=1,10,100" --json
 ```
+
+Under the sheet it says which effects cannot be told apart from an interaction of two other factors, names a larger array that separates them if there is one, and counts the partly confounded groups. `--json` has the former under `confounded`. Show the user this note before spending the first run. `experiment.py new` designs the same sheet but does not print the note.
+
+Up to version 2.4 the leftmost columns were used, so for 21 of the 41 factor mixes, four 2-level factors among them, the same command now prints a different sheet. An experiment that is already in the journal is analyzed by its own rows and can be finished as it is. Do not fill a new sheet with the results of an old one: its rows are different runs.
 
 ## The arrays
 
@@ -164,7 +168,7 @@ python3 scripts/run.py flaky-lockfile --cmd 'make test OS={os} NODE={node} CACHE
 python3 scripts/run.py latency --cmd './bench --pool {pool}' --metric 'p95=([0-9.]+)' --randomize
 ```
 
-Exit code is the outcome unless `--metric` names a regex whose first group is a number. Repeats sweep the whole array rather than one row at a time, `--randomize` shuffles each sweep against environment drift, every result is written to the journal the moment it lands, and each run's output is kept under `.doe/<slug>-logs/`.
+Exit code is the outcome unless `--metric` names a regex whose first group is a number. Repeats sweep the whole array rather than one row at a time, `--randomize` shuffles each sweep against environment drift, `--timeout` limits each run and also ends the processes the command started, unless one detached itself into its own session, so a hung build does not load the machine under the next measurements; the command then has no terminal and cannot ask for a password, and Ctrl-C, SIGTERM, SIGHUP or SIGQUIT reaches `run.py` alone, which ends the command and stops the sweep. `kill -9` on `run.py` leaves the command running. Every result is written to the journal the moment it lands, and each run's output is kept under `.doe/<slug>-logs/`.
 
 **Two baseline runs before the array, always.** All factors at their known-good levels must pass; all at their suspected-bad levels must fail. A failing good-baseline means the difference lives outside the factor list; a passing bad-baseline means the levels are not extreme enough or the repro needs repeats. Either way the array is about to be spent on a phantom — the shrink skill makes the same two runs mandatory for the same reason, and an array costs more than a bisection does. Record them with `experiment.py baseline <slug> --good pass --bad fail`; `run.py` refuses to execute a sheet whose baselines are missing.
 
@@ -182,18 +186,18 @@ Prefer a numeric outcome over binary whenever one exists (latency, retry count, 
 
 ## Step 5 — main-effects analysis
 
-Feed the finished sheet to `scripts/analyze.py` rather than averaging by hand — one CSV row per run, the factor columns from the sheet, a `result` column (numeric, or pass/fail), `result_1..n` for repeats, covariates in their own columns, prefixed `cov_` so they are never ranked as factors. `experiment.py csv` emits exactly that shape. A binary outcome may be spelled `pass`/`fail`, `ok`/`bad`, `true`/`false` or `1`/`0` — the digits are the booleans, so `0` is a failure in every spelling, and a sheet mixing spellings reads the same either way. A measurement that happens to take only the values 0 and 1 (an error count, say) is indistinguishable from that, so pass `--outcome-type numeric` when the zeros are the good runs. `cov_` is reserved: a factor cannot be named with it, because the results CSV reads that prefix as a covariate:
+Feed the finished sheet to `scripts/analyze.py` rather than averaging by hand — one CSV row per run, the factor columns from the sheet, a `result` column (numeric, or pass/fail), `result_1..n` for repeats, covariates in their own columns, prefixed `cov_` so they are never ranked as factors. For a covariate column without the prefix, in a sheet written by hand, pass `--covariate <column>`. `experiment.py csv` emits exactly that shape. A binary outcome may be spelled `pass`/`fail`, `ok`/`bad`, `true`/`false` or `1`/`0` — the digits are the booleans, so `0` is a failure in every spelling, and a sheet mixing spellings reads the same either way. A measurement that happens to take only the values 0 and 1 (an error count, say) is indistinguishable from that, so pass `--outcome-type numeric` when the zeros are the good runs. `cov_`, `run` and `result` (also numbered, `result_1`) are reserved: a factor cannot have such a name, because the results CSV uses them for covariates, the run number and the outcome. In a sheet without a `result` column the outcome may be called `outcome`, `y`, `value`, `latency`, `time` or `duration`, numbered or with a suffix; next to a `result` column these names are ordinary factors:
 
 ```bash
 python3 scripts/experiment.py csv flaky-lockfile > results.csv
-python3 scripts/analyze.py results.csv --covariate region
+python3 scripts/analyze.py results.csv
 ```
 
 It prints the table below, ranks the factors, scores each one with a permutation test, computes the noise floor from the repeats, and flags the two outcomes that end the experiment early:
 
 - **Nothing failed anywhere.** No listed factor drives the bug, the levels are not extreme enough, or the repro needs repeats. Back to step 1; another array will not help.
 - **Everything failed.** A factor outside the list drives it, or the level you called innocent is not. Re-check the baselines from step 3.
-- **Some rows produced no measurement at all** — crashed, timed out, disqualified — while others returned numbers. Those rows are data, not gaps: the levels they share are the ones driving the failure, and `analyze.py` ranks them that way before touching the survivors. But the survivors are no longer a balanced array, so the level means among them are a lead at best. Pull the failing levels out of the ranges and run a tightened array (`run.py --metric-missing fail` records such a row instead of stopping).
+- **Some rows produced no measurement at all** — crashed, timed out, disqualified — while others returned numbers. Those rows are data, not gaps: the levels they share are the ones driving the failure, and `analyze.py` ranks them that way before touching the survivors. One failed repeat puts the whole row among them. Its other repeats are not averaged, because the average of the runs that happened to survive makes a level that fails look better than it is. But the survivors are no longer a balanced array, so the level means among them are a lead at best. Pull the failing levels out of the ranges and run a tightened array (`run.py` records a timeout as a fail; `--metric-missing fail` does the same for a row whose output holds no measurement, instead of stopping).
 
 For each factor, average the outcome over all runs at each level — the array's balance guarantees every other factor contributed equally to both sides:
 
@@ -203,7 +207,9 @@ For each factor, average the outcome over all runs at each level — the array's
 | Node | 1/2 fail | 1/2 fail | 0.00 |
 | Lockfile | 1/2 fail | 1/2 fail | 0.00 |
 
-With repeats, establish the noise floor before ranking: the typical spread between repeats of the same row. A Δ below that spread separates nothing — the factor stays unranked until more repeats say otherwise.
+With repeats, establish the noise floor before ranking: the typical spread between repeats of the same row. A Δ of level means below that spread separates nothing — the factor stays unranked until more repeats say otherwise.
+
+The arithmetic has a floor of its own: level means and deltas closer than about 4e-15 × the number of recorded measurements × the largest outcome count as equal. For 18 runs with three repeats that is 2e-13 of the outcome, so a difference in the 13th significant digit can be lost. With `--goal` the limit is about 350 times coarser, and coarser still for a target whose repeats differ by less than about a ten-thousandth of their mean. Without `--goal`, subtract a large common part before recording; under `--goal` do not, because a shift changes the S/N ratio.
 
 Rank factors by Δ. Reading the verdict:
 
@@ -224,9 +230,10 @@ If either run contradicts the prediction, the effect is an interaction — go to
 
 ## Step 7 — when effects are muddy
 
-Orthogonal arrays confound interactions with main effects — that is the price of the run savings. When the signal is not clean, two exits:
+Orthogonal arrays confound interactions with main effects — that is the price of the run savings. When the signal is not clean, three exits:
 
 - Two factors stand out → run their full factorial (4 or 9 runs) with everything else fixed and read the interaction directly.
+- `design.py` named the suspect as confounded → this sheet has one number for its effect and for that interaction; design again on the larger array it suggests, or with one factor of the group fixed at its innocent level.
 - Several factors look muddy at once on L8 or L12 → fold the design over: rerun the same array with the two levels swapped everywhere and analyze all 16 or 24 runs together. Main effects come out clean of every two-factor interaction, for double the runs.
 
 If it is still muddy after that, the factor list is missing the real variable — go back to step 1 rather than adding runs.

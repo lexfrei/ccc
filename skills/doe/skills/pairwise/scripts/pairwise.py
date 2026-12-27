@@ -16,20 +16,52 @@ chased forever. The result is verified before printing; an uncovered
 reachable pair is a crash, never a silent gap.
 """
 
+from __future__ import annotations
+
 import argparse
+import json
 import random
 import sys
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from itertools import combinations
+from typing import Final, NamedTuple
 
-DEFAULT_RESTARTS = 64
+DEFAULT_RESTARTS: Final = 64
+
+Factors = dict[str, list[str]]
+Row = dict[str, str]
+# Factor to level: a combination that cannot be run.
+Clause = dict[str, str]
 
 
-def parse_spec(args):
-    factors = {}
+class Pair(NamedTuple):
+    """Two factor levels in spec order, so one pair has one spelling."""
+
+    first: str
+    first_level: str
+    second: str
+    second_level: str
+
+
+@dataclass(frozen=True)
+class Options:
+    factors: Factors
+    forbidden: list[Clause]
+    restarts: int
+    as_json: bool
+
+
+def parse_spec(args: Iterable[str]) -> Factors:
+    factors: Factors = {}
     for arg in args:
         name, _, rest = arg.partition("=")
         name = name.strip()
-        levels = [lv.strip() for lv in rest.split(",") if lv.strip()]
+        levels = [lv.strip() for lv in rest.split(",")]
+        if levels[-1] == "":
+            levels.pop()
+        if name and "" in levels:
+            raise ValueError(f"{name} has an empty level: {arg!r} — give it a name, such as `none`")
         if not name or len(levels) < 2:
             raise ValueError(f"factor needs a name and 2+ levels: {arg!r}")
         if name in factors:
@@ -42,11 +74,11 @@ def parse_spec(args):
     return factors
 
 
-def parse_excludes(args, factors):
-    """"a=1 & b=2" -> {"a": "1", "b": "2"}: a combination that cannot be run."""
-    forbidden = []
+def parse_excludes(args: Iterable[str], factors: Factors) -> list[Clause]:
+    """Parse "a=1 & b=2" into {"a": "1", "b": "2"}."""
+    forbidden: list[Clause] = []
     for arg in args:
-        clause = {}
+        clause: Clause = {}
         for term in arg.split("&"):
             name, sep, level = term.partition("=")
             name, level = name.strip(), level.strip()
@@ -68,14 +100,14 @@ def parse_excludes(args, factors):
     return forbidden
 
 
-def _pair_key(idx, f1, v1, f2, v2):
+def _pair_key(idx: Mapping[str, int], f1: str, v1: str, f2: str, v2: str) -> Pair:
     if idx[f1] > idx[f2]:
         f1, v1, f2, v2 = f2, v2, f1, v1
-    return (f1, v1, f2, v2)
+    return Pair(f1, v1, f2, v2)
 
 
-def _all_pairs(factors, idx):
-    pairs = set()
+def _all_pairs(factors: Factors, idx: Mapping[str, int]) -> set[Pair]:
+    pairs: set[Pair] = set()
     for a, b in combinations(factors, 2):
         for va in factors[a]:
             for vb in factors[b]:
@@ -83,14 +115,19 @@ def _all_pairs(factors, idx):
     return pairs
 
 
-def _violates(assignment, forbidden):
+def _row_pairs(row: Row, idx: Mapping[str, int]) -> set[Pair]:
+    return {_pair_key(idx, a, row[a], b, row[b]) for a, b in combinations(row, 2)}
+
+
+def _violates(assignment: Row, forbidden: Sequence[Clause]) -> bool:
     return any(
-        all(assignment.get(name) == level for name, level in clause.items())
-        for clause in forbidden
+        all(assignment.get(name) == level for name, level in clause.items()) for clause in forbidden
     )
 
 
-def _complete(assignment, factors, order, forbidden):
+def _complete(
+    assignment: Row, factors: Factors, order: Sequence[str], forbidden: Sequence[Clause]
+) -> Row | None:
     """Extend a partial row to a full legal one, or return None if impossible."""
     if _violates(assignment, forbidden):
         return None
@@ -99,93 +136,114 @@ def _complete(assignment, factors, order, forbidden):
         return dict(assignment)
     name, rest = rest[0], rest[1:]
     for level in factors[name]:
-        candidate = dict(assignment, **{name: level})
-        filled = _complete(candidate, factors, [name] + rest, forbidden)
+        candidate = {**assignment, name: level}
+        filled = _complete(candidate, factors, [name, *rest], forbidden)
         if filled is not None:
             return filled
     return None
 
 
-def _reachable_pairs(factors, idx, forbidden):
+def _reachable_pairs(
+    factors: Factors, idx: Mapping[str, int], forbidden: Sequence[Clause]
+) -> set[Pair]:
     order = list(factors)
     return {
         pair
         for pair in _all_pairs(factors, idx)
-        if _complete({pair[0]: pair[1], pair[2]: pair[3]}, factors, order, forbidden)
+        if _complete(
+            {pair.first: pair.first_level, pair.second: pair.second_level},
+            factors,
+            order,
+            forbidden,
+        )
         is not None
     }
 
 
-def _greedy(factors, idx, targets, forbidden, seed, shuffle):
+def _greedy(
+    factors: Factors,
+    idx: Mapping[str, int],
+    targets: set[Pair],
+    forbidden: Sequence[Clause],
+    seed: int,
+) -> list[Row]:
     rnd = random.Random(seed)
     order = sorted(factors, key=lambda n: (-len(factors[n]), idx[n]))
-    if shuffle:
+    if seed % 2:
         rnd.shuffle(order)
     uncovered = set(targets)
-    rows = []
+    rows: list[Row] = []
     while uncovered:
         # Seeding from an uncovered pair guarantees progress every row;
         # a purely greedy row can come out fully covered and loop forever.
-        f1, v1, f2, v2 = rnd.choice(sorted(uncovered))
-        row = {f1: v1, f2: v2}
+        start = rnd.choice(sorted(uncovered))
+        row: Row = {start.first: start.first_level, start.second: start.second_level}
         for name in order:
-            if name in row:
-                continue
-            legal = [
-                lv
-                for lv in factors[name]
-                if _complete(dict(row, **{name: lv}), factors, order, forbidden)
-                is not None
-            ]
-            row[name] = max(
-                legal,
-                key=lambda lv: sum(
-                    1
-                    for other, value in row.items()
-                    if _pair_key(idx, name, lv, other, value) in uncovered
-                ),
-            )
-        uncovered -= {
-            _pair_key(idx, a, row[a], b, row[b])
-            for a, b in combinations(row, 2)
-        }
+            if name not in row:
+                row[name] = _best_level(name, row, factors, idx, order, forbidden, uncovered)
+        uncovered -= _row_pairs(row, idx)
         rows.append({name: row[name] for name in factors})
     return rows
 
 
-def generate(factors, forbidden=(), restarts=DEFAULT_RESTARTS):
+def _best_level(
+    name: str,
+    row: Row,
+    factors: Factors,
+    idx: Mapping[str, int],
+    order: Sequence[str],
+    forbidden: Sequence[Clause],
+    uncovered: set[Pair],
+) -> str:
+    """Pick the level that leaves the row legal and covers the most new pairs."""
+    legal = [
+        level
+        for level in factors[name]
+        if _complete({**row, name: level}, factors, order, forbidden) is not None
+    ]
+    return max(
+        legal,
+        key=lambda level: sum(
+            1
+            for other, value in row.items()
+            if _pair_key(idx, name, level, other, value) in uncovered
+        ),
+    )
+
+
+def generate(
+    factors: Factors, forbidden: Sequence[Clause] = (), restarts: int = DEFAULT_RESTARTS
+) -> list[Row]:
     idx = {name: i for i, name in enumerate(factors)}
     targets = _reachable_pairs(factors, idx, forbidden)
     if not targets:
         raise ValueError("constraints leave no runnable combination")
-    best = None
-    for seed in range(max(1, restarts)):
-        rows = _greedy(factors, idx, targets, forbidden, seed, shuffle=bool(seed % 2))
-        if best is None or len(rows) < len(best):
-            best = rows
-    return best
+    return min(
+        (_greedy(factors, idx, targets, forbidden, seed) for seed in range(restarts)),
+        key=len,
+    )
 
 
-def verify(rows, factors, forbidden=()):
+def verify(
+    rows: Iterable[Row], factors: Factors, forbidden: Sequence[Clause] = ()
+) -> list[str | Pair]:
     """Reachable pairs no row covers, plus any row a constraint forbids."""
     idx = {name: i for i, name in enumerate(factors)}
     missing = _reachable_pairs(factors, idx, forbidden)
-    illegal = []
+    illegal: list[str] = []
     for i, row in enumerate(rows, 1):
         if _violates(row, forbidden):
             illegal.append(f"row {i} violates an exclude: {row}")
-        missing -= {
-            _pair_key(idx, a, row[a], b, row[b])
-            for a, b in combinations(row, 2)
-        }
-    return illegal + sorted(missing)
+        missing -= _row_pairs(row, idx)
+    return [*illegal, *sorted(missing)]
 
 
-def _cell(value):
-    return value.replace("\\", "\\\\").replace("|", "\\|")
+def _cell(value: str) -> str:
+    """Text that stays inside its table cell."""
+    return " ".join(value.splitlines()).replace("\\", "\\\\").replace("|", "\\|")
 
 
-def render(rows, factors, forbidden=()):
+def render(rows: Sequence[Row], factors: Factors, forbidden: Sequence[Clause] = ()) -> str:
     names = list(factors)
     full = 1
     for levels in factors.values():
@@ -197,17 +255,12 @@ def render(rows, factors, forbidden=()):
     for i, row in enumerate(rows, 1):
         out.append(f"| {i} | " + " | ".join(_cell(row[n]) for n in names) + " | |")
     note = " (before constraints)" if forbidden else ""
-    out.append(
-        f"\n{len(rows)} runs, all reachable pairs covered "
-        f"(full factorial: {full}{note})"
-    )
+    out.append(f"\n{len(rows)} runs, all reachable pairs covered (full factorial: {full}{note})")
     return "\n".join(out)
 
 
-def main(argv):
-    parser = argparse.ArgumentParser(
-        description="Generate a pairwise covering array run sheet."
-    )
+def parse_options(argv: Sequence[str]) -> Options:
+    parser = argparse.ArgumentParser(description="Generate a pairwise covering array run sheet.")
     parser.add_argument("spec", nargs="+", metavar="factor=l1,l2,...")
     parser.add_argument(
         "--exclude",
@@ -225,18 +278,27 @@ def main(argv):
     parser.add_argument("--json", action="store_true", help="emit rows as JSON")
     opts = parser.parse_args(argv)
 
+    if opts.restarts < 1:
+        raise ValueError("--restarts is passes of the search: 1 or more")
     factors = parse_spec(opts.spec)
-    forbidden = parse_excludes(opts.exclude, factors)
-    rows = generate(factors, forbidden, opts.restarts)
-    problems = verify(rows, factors, forbidden)
+    return Options(
+        factors=factors,
+        forbidden=parse_excludes(opts.exclude, factors),
+        restarts=opts.restarts,
+        as_json=opts.json,
+    )
+
+
+def main(argv: Sequence[str]) -> None:
+    opts = parse_options(argv)
+    rows = generate(opts.factors, opts.forbidden, opts.restarts)
+    problems = verify(rows, opts.factors, opts.forbidden)
     if problems:
         raise AssertionError(f"generator bug: {problems}")
-    if opts.json:
-        import json
-
-        print(json.dumps({"factors": factors, "runs": rows}, indent=2))
+    if opts.as_json:
+        print(json.dumps({"factors": opts.factors, "runs": rows}, indent=2))
     else:
-        print(render(rows, factors, forbidden))
+        print(render(rows, opts.factors, opts.forbidden))
 
 
 if __name__ == "__main__":
@@ -244,4 +306,7 @@ if __name__ == "__main__":
         main(sys.argv[1:])
     except (ValueError, AssertionError) as error:
         print(f"error: {error}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(2) from None
+    except RecursionError:
+        print("error: too many factors for the search, split the spec", file=sys.stderr)
+        raise SystemExit(2) from None
