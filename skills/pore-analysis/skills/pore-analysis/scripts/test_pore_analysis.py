@@ -196,7 +196,7 @@ Ordering:
   local |psi6|:     0.82 (1=perfect hexagon)
   global |<psi6>|:  0.81
   orient. corr. xi: 419 nm (~2.8 periods)
-  g(r) shells:      4 resolved at 156, 171, 270, 308 nm
+  g(r) shells:      1 resolved at 156 nm
 ------------------------------------------------------------
 Process (AAO inference):
   est. voltage:     ~61 V (interpore 152 nm / 2.5 nm/V)
@@ -522,6 +522,59 @@ def test_pair_correlation_of_one_pair_by_hand() -> None:
     assert gr is not None
     # One pair in the shell 3..4: 1 / (2^2 / 100 * pi * 3.5 * 1) = 2.2736.
     np.testing.assert_allclose(gr.g, [0, 0, 0, 2.2736], atol=1e-4)
+
+
+def jittered_lattice(jitter: float, seed: int) -> pa.FloatArray:
+    points = hex_points(20, 20, 24.0)
+    return points + np.random.default_rng(seed).normal(0, jitter, points.shape)
+
+
+@pytest.mark.parametrize(
+    ("points", "shells"),
+    [
+        (np.random.default_rng(7).random((400, 2)) * [480, 416], 0),
+        (jittered_lattice(3.0, 7), 4),
+        (jittered_lattice(0.6, 7), 7),
+    ],
+    ids=["random", "3 px jitter", "0.6 px jitter"],
+)
+def test_noise_is_not_a_shell(points: pa.FloatArray, shells: int) -> None:
+    gr = pa.pair_correlation(points, (416, 480), 6 * 24.0)
+    assert gr is not None
+    assert len(gr.peaks) == shells
+
+
+def test_first_shell_of_a_perfect_lattice_is_the_lattice_constant() -> None:
+    gr = pa.pair_correlation(hex_points(20, 20, 24.0), (416, 480), 6 * 24.0)
+    assert gr is not None
+    # Bins are 144 / 120 = 1.2 px wide and the distance 24 is a border between two of them.
+    assert abs(gr.r_px[gr.peaks[0]] - 24.0) <= 0.6 + 1e-9
+
+
+def separate_pairs(distances: Sequence[float]) -> pa.FloatArray:
+    """Pairs of points with the given distances, too far from each other to interact."""
+    starts = np.array([[1000.0 * i, 0.0] for i in range(len(distances))])
+    return np.vstack([starts, starts + np.column_stack([distances, np.zeros(len(distances))])])
+
+
+@pytest.mark.parametrize(("pairs", "shells"), [(125, 0), (135, 1)])
+def test_a_shell_stands_three_sigma_above_one(pairs: int, shells: int) -> None:
+    # The area is chosen so that uncorrelated points put 100 pairs into the bin at 40, where
+    # one sigma is 10 pairs: 125 pairs are 2.5 sigma above the expectation, 135 are 3.5.
+    distance = 40.0
+    area = (2 * pairs) ** 2 * np.pi * distance / 100
+    gr = pa.pair_correlation(separate_pairs([distance] * pairs), (1, area), 120.0)
+    assert gr is not None
+    assert len(gr.peaks) == shells
+
+
+@pytest.mark.parametrize(("second", "shells"), [(42, 1), (43, 2)])
+def test_shells_are_eight_bins_apart(second: float, shells: int) -> None:
+    # 0.4 of an interpore distance is 8 of the 120 bins that cover 6 of them.
+    points = separate_pairs([35.0] * 8 + [second] * 7)
+    gr = pa.pair_correlation(points, (1000, 15000), 120.0)
+    assert gr is not None
+    assert len(gr.peaks) == shells
 
 
 def test_correlation_length_boundaries() -> None:

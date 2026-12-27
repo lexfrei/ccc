@@ -57,6 +57,9 @@ FIGURE_OUTPUTS: Final[tuple[str, ...]] = (
     "order_map.png",
 )
 
+RDF_PERIODS: Final[float] = 6
+SHELL_GAP_PERIODS: Final[float] = 0.4
+
 Polarity = Literal["dark", "light"]
 FloatArray = NDArray[np.float64]
 ComplexArray = NDArray[np.complex128]
@@ -429,7 +432,9 @@ def pair_correlation(
 
     Distinct from the orientational g6(r) in correlation_length(). g(r) peaks at
     successive coordination shells; the number of resolved peaks measures how
-    far translational order persists.
+    far translational order persists. rmax_px is RDF_PERIODS interpore distances.
+    A peak is a shell when it exceeds 1 by three standard deviations of the pair
+    count that uncorrelated points would give in that bin.
     """
     n = len(points)
     if n < 2:
@@ -443,8 +448,11 @@ def pair_correlation(
     rho = n / (height * width)
     with np.errstate(divide="ignore", invalid="ignore"):
         g = hist / (rho * n * np.pi * r * (edges[1] - edges[0]))
-    g = np.nan_to_num(g)
-    peaks: IntArray = find_peaks(g, height=1.1)[0]
+        g = np.nan_to_num(g)
+        noise = 1 / np.sqrt(rho * n * np.pi * r * (edges[1] - edges[0]))
+    peaks: IntArray = find_peaks(
+        g, height=1 + 3 * noise, distance=max(1, nbins * SHELL_GAP_PERIODS / RDF_PERIODS)
+    )[0]
     return PairCorrelation(r, g, peaks)
 
 
@@ -530,7 +538,7 @@ def summarise(labels: LabelArray, threshold: float, options: Options) -> tuple[l
         local_psi6=local_psi6,
         coordination=coordination,
         ordering=ordering,
-        pair_correlation=pair_correlation(centers, (height, width), 6 * period_px),
+        pair_correlation=pair_correlation(centers, (height, width), RDF_PERIODS * period_px),
         voltage=period / options.kp,
     )
 
