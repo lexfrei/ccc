@@ -17,7 +17,7 @@ All calibration and region inputs are EXPLICIT and required where it matters:
 Exit codes: 0 = ok; 2 = trust check failed (numbers contradict physics —
 caller should stop and confirm, not report them); 1 = usage/segmentation error.
 
-Dependencies: numpy, scipy, scikit-image; matplotlib optional (figures).
+Dependencies: numpy, scipy, scikit-image; matplotlib optional (histograms, maps).
 """
 
 from __future__ import annotations
@@ -691,8 +691,13 @@ def write_csv(path: str, pores: Sequence[Pore]) -> None:
             )
 
 
-def write_figures(work: FloatArray, labels: LabelArray, summary: Summary, outdir: str) -> None:
-    """Histograms, g(r), segmentation overlay, defect map, |psi6| order map."""
+def write_overlay(work: FloatArray, labels: LabelArray, outdir: str) -> None:
+    overlay = overlay_labels(labels, image=work, bg_label=0, alpha=0.4)
+    save_image(os.path.join(outdir, "overlay.png"), to_ubyte(np.clip(overlay, 0, 1)))
+
+
+def write_figures(work: FloatArray, summary: Summary, outdir: str) -> None:
+    """Histograms, g(r), defect map, |psi6| order map."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -733,9 +738,6 @@ def write_figures(work: FloatArray, labels: LabelArray, summary: Summary, outdir
         axes[2].set_ylabel("g(r)")
         axes[2].set_title("Pair correlation g(r)")
     finish("histograms.png")
-
-    overlay = overlay_labels(labels, image=work, bg_label=0, alpha=0.4)
-    save_image(os.path.join(outdir, "overlay.png"), to_ubyte(np.clip(overlay, 0, 1)))
 
     if summary.ordering is None:
         return
@@ -797,10 +799,13 @@ def run(options: Options) -> int:
         file.write(report + "\n")
     write_csv(os.path.join(options.outdir, "pores.csv"), pores)
     if options.figures:
+        write_overlay(work, labels, options.outdir)
         try:
-            write_figures(work, labels, summary, options.outdir)
+            write_figures(work, summary, options.outdir)
         except ImportError:
-            print("matplotlib not installed — skipping figures.", file=sys.stderr)
+            print(
+                "matplotlib not installed — skipping the histograms and the maps.", file=sys.stderr
+            )
     print(f"\nOutputs in: {os.path.abspath(options.outdir)}")
     return 2 if warnings else 0
 

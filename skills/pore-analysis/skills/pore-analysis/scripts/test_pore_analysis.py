@@ -286,12 +286,12 @@ def test_figures_without_pair_correlation(small_image: Path, tmp_path: Path) -> 
     labels, threshold = pa.segment(work, "dark", None)
     _, summary = pa.summarise(labels, threshold, options)
     lonely = replace(summary, pair_correlation=None, ordering=None)
-    pa.write_figures(work, labels, lonely, str(tmp_path))
+    pa.write_figures(work, lonely, str(tmp_path))
     assert (tmp_path / "histograms.png").exists()
     assert "g(r)" not in pa.format_report(lonely, options, [])
 
 
-def test_missing_matplotlib_keeps_the_numbers(
+def test_missing_matplotlib_keeps_the_numbers_and_the_overlay(
     small_image: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -300,8 +300,15 @@ def test_missing_matplotlib_keeps_the_numbers(
     monkeypatch.setitem(sys.modules, "matplotlib", None)
     out = tmp_path / "out"
     assert run_main(small_image, out) == 0
-    assert capsys.readouterr().err == "matplotlib not installed — skipping figures.\n"
-    assert sorted(path.name for path in out.iterdir()) == ["pore_report.txt", "pores.csv"]
+    assert (
+        capsys.readouterr().err
+        == "matplotlib not installed — skipping the histograms and the maps.\n"
+    )
+    assert sorted(path.name for path in out.iterdir()) == [
+        "overlay.png",
+        "pore_report.txt",
+        "pores.csv",
+    ]
 
 
 # --- refusals: exit 1 with one line on stderr ------------------------------ #

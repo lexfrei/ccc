@@ -22,7 +22,7 @@ Do not invoke for cross-section/tilted SEM where pores are seen from the side (t
 
 ## Dependencies
 
-`pip install numpy scipy scikit-image matplotlib`. Reuse the user's venv if there is one; otherwise create one. matplotlib is optional — without it, figures are skipped but the report and CSV are still produced.
+`pip install numpy scipy scikit-image matplotlib`. Reuse the user's venv if there is one; otherwise create one. matplotlib is optional — without it the histograms and the maps are skipped, but the report, the CSV and `overlay.png` are still produced.
 
 ## Step 1 — Read the image and describe what you see
 

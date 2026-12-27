@@ -9,7 +9,7 @@ Measure porosity, pore size and shape, interpore distance and lattice ordering f
 /plugin install pore-analysis@claude-code-companions
 ```
 
-The script needs Python with the packages in `skills/pore-analysis/scripts/requirements.txt`. matplotlib is optional: without it the report and the CSV are still written, and all four figures are skipped, `overlay.png` included.
+The script needs Python with the packages in `skills/pore-analysis/scripts/requirements.txt`. matplotlib is optional: without it the histograms and the two maps are skipped, and the report, the CSV and `overlay.png` are still written.
 
 ## The skill
 
