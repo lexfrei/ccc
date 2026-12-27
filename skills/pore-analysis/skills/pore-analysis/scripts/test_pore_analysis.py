@@ -330,6 +330,55 @@ def test_refusals(
     assert capsys.readouterr().err == message + "\n"
 
 
+def test_the_input_image_is_never_an_output(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    image = save(tmp_path / "overlay.png", pa.to_ubyte(draw_disks(DISKS)))
+    before = image.read_bytes()
+    assert run_main(image, tmp_path) == 1
+    assert "may overwrite" in capsys.readouterr().err
+    assert [path.name for path in tmp_path.iterdir()] == ["overlay.png"]
+    assert image.read_bytes() == before
+
+
+def test_the_input_is_recognised_by_its_bare_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    image = save(tmp_path / "overlay.png", pa.to_ubyte(draw_disks(DISKS)))
+    before = image.read_bytes()
+    monkeypatch.chdir(tmp_path)
+    assert pa.main(["overlay.png", "--scale-px", "50", "--scale-nm", "200"]) == 1
+    assert image.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("image", "outdir"), [("overlay.png", "new/.."), ("~/overlay.png", "."), ("link.png", ".")]
+)
+def test_the_input_is_recognised_behind_another_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, image: str, outdir: str
+) -> None:
+    original = save(tmp_path / "overlay.png", pa.to_ubyte(draw_disks(DISKS)))
+    before = original.read_bytes()
+    (tmp_path / "link.png").symlink_to(original)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    assert run_main(Path(image), Path(outdir)) == 1
+    assert original.read_bytes() == before
+
+
+def test_an_input_that_is_not_replaced_is_accepted(tmp_path: Path) -> None:
+    image = save(tmp_path / "overlay.png", pa.to_ubyte(draw_disks(DISKS)))
+    before = image.read_bytes()
+    assert run_main(image, tmp_path, "--no-figures") == 0
+    assert image.read_bytes() == before
+
+
+def test_a_url_can_be_measured_twice(small_image: Path, tmp_path: Path) -> None:
+    arguments = [small_image.as_uri(), "--scale-px", "50", "--scale-nm", "200", "--no-figures"]
+    for _ in range(2):
+        assert pa.main([*arguments, "--outdir", str(tmp_path)]) == 0
+
+
 # --- image input ----------------------------------------------------------- #
 def test_colour_and_alpha_are_reduced_to_gray(tmp_path: Path) -> None:
     gray = pa.to_ubyte(draw_disks(DISKS))

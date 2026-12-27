@@ -28,7 +28,7 @@ import os
 import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 import numpy as np
 from numpy.typing import NDArray
@@ -46,6 +46,14 @@ except ImportError:  # SciPy older than 1.8
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
+
+TEXT_OUTPUTS: Final[tuple[str, ...]] = ("pore_report.txt", "pores.csv")
+FIGURE_OUTPUTS: Final[tuple[str, ...]] = (
+    "histograms.png",
+    "overlay.png",
+    "defect_map.png",
+    "order_map.png",
+)
 
 Polarity = Literal["dark", "light"]
 FloatArray = NDArray[np.float64]
@@ -241,6 +249,26 @@ def load_gray(path: str) -> FloatArray:
             image = image[:, :, :3]
         image = to_gray(image)
     return to_float(image)
+
+
+def refuse_to_overwrite(options: Options) -> None:
+    """Protect the input from every file these options can produce.
+
+    Whether a map is really drawn depends on the pores and on matplotlib, so an input
+    named like one is refused before the measurement, even if the map would be skipped.
+    The output directory has to exist: a path through a missing one does not resolve.
+    """
+    image = os.path.expanduser(options.image)  # as the image reader does
+    # scikit-image also reads URLs, which are not files that could be compared.
+    if not os.path.exists(image):
+        return
+    for name in TEXT_OUTPUTS + (FIGURE_OUTPUTS if options.figures else ()):
+        output = os.path.join(options.outdir, name)
+        if os.path.exists(output) and os.path.samefile(image, output):
+            raise AnalysisError(
+                f"The input image is {output}, a file this command may overwrite; "
+                "choose another --outdir."
+            )
 
 
 def crop_region(gray: FloatArray, top: int, bottom: int, left: int, right: int) -> FloatArray:
@@ -715,6 +743,7 @@ def write_figures(work: FloatArray, labels: LabelArray, summary: Summary, outdir
 def run(options: Options) -> int:
     gray = load_gray(options.image)
     os.makedirs(options.outdir, exist_ok=True)
+    refuse_to_overwrite(options)
     try:
         work = crop_region(gray, options.top, options.bottom, options.left, options.right)
     except ValueError as error:
