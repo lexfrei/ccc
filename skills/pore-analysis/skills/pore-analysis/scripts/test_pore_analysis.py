@@ -405,6 +405,62 @@ def test_colour_and_alpha_are_reduced_to_gray(tmp_path: Path) -> None:
     np.testing.assert_array_equal(rgba, rgb)
 
 
+def test_gray_with_alpha_equals_gray(tmp_path: Path) -> None:
+    gray = pa.to_ubyte(draw_disks(DISKS))
+    expected = pa.load_gray(str(save(tmp_path / "gray.png", gray)))
+    with_alpha = save(tmp_path / "alpha.png", np.dstack([gray, np.full_like(gray, 255)]))
+    np.testing.assert_array_equal(pa.load_gray(str(with_alpha)), expected)
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("missing.png", None, "Cannot read the image"),
+        ("text.png", b"not an image", "Cannot read the image"),
+        ("cut.tif", b"II*\x00\x08\x00", "Cannot read the image"),
+        ("broken.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 40, "Cannot read the image"),
+    ],
+)
+def test_unreadable_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    content: bytes | None,
+    message: str,
+) -> None:
+    path = tmp_path / name
+    if content is not None:
+        path.write_bytes(content)
+    assert run_main(path, tmp_path / "out") == 1
+    complaint = capsys.readouterr().err
+    assert complaint.startswith(message)
+    assert complaint.count("\n") == 1
+
+
+@pytest.mark.parametrize(
+    ("pixels", "message"),
+    [
+        (np.zeros((5, 40, 40), np.uint8), "Expected one greyscale or colour picture"),
+        (np.full((40, 40), np.nan, np.float32), "The region contains pixels that are not finite"),
+    ],
+)
+def test_unusable_pixels(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], pixels: NDArray[Any], message: str
+) -> None:
+    image = save(tmp_path / "image.tif", pixels)
+    assert run_main(image, tmp_path / "out") == 1
+    assert capsys.readouterr().err.startswith(message)
+
+
+def test_nan_outside_the_measurement_does_not_stop_it(tmp_path: Path) -> None:
+    pixels = draw_disks(DISKS).astype(np.float32)
+    panel = np.full((10, pixels.shape[1]), np.nan, np.float32)
+    image = save(tmp_path / "panel.tif", np.vstack([pixels, panel]))
+    assert run_main(image, tmp_path / "cropped", "--no-figures", "--bottom", "10") == 0
+    # With a given threshold a nan pixel is matrix, because no comparison with it is true.
+    assert run_main(image, tmp_path / "manual", "--no-figures", "--threshold", "0.4") == 0
+
+
 def test_crop_region_margins() -> None:
     pixels = np.arange(20.0).reshape(4, 5)
     np.testing.assert_array_equal(pa.crop_region(pixels, top=1, bottom=2, left=1, right=3), [[6.0]])

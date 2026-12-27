@@ -48,7 +48,7 @@ Exit code 0 means the numbers passed the trust check, 2 means they contradict ph
 - The correlation length is looked up within 7.5 interpore distances, although "beyond window" is printed with 8. On a smaller region that line means only that no drop was seen among the pairs that exist.
 - `overlay.png` colours every segmented region, including those later rejected by `--min-pore-px`, `--max-pore-px` or for touching the edge.
 - Files are written into `--outdir` over whatever has the same name there. Only the input image itself is protected: an input that lies in `--outdir` under the name of an output is refused, unless it was given as a URL. With `--no-figures` only the names of the report and the CSV count; without it every figure name does, even if that figure would be skipped. A run that stops with exit code 1 leaves files of an earlier run in place.
-- Greyscale images with an alpha channel and multi-page files are not supported. The alpha channel of a colour image is ignored.
+- Multi-page and animated files are refused, with one gap: a file of three or four greyscale pages cannot be told from one stored colour plane by plane, and is read as a single picture. An alpha channel is ignored. Pixels that are nan or infinite are refused inside the region unless `--threshold` is given; nan then counts as matrix.
 
 ## Development
 

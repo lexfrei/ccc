@@ -266,12 +266,24 @@ def parse_options(argv: Sequence[str] | None) -> Options:
 
 
 def load_gray(path: str) -> FloatArray:
-    """Load an image as float grayscale in [0, 1]."""
-    image = read_image(path)
-    if image.ndim == 3:
-        if image.shape[2] == 4:
-            image = image[:, :, :3]
+    """Load an image as float grayscale; integer pixels are scaled to [0, 1]."""
+    try:
+        image = read_image(path)
+    except Exception as error:  # the decoders share no base class for a broken file
+        reason = str(error).partition("\n")[0]
+        raise AnalysisError(f"Cannot read the image {path}: {reason}") from error
+    channels = image.shape[2] if image.ndim == 3 else 0
+    if channels in (2, 4):
+        image = image[:, :, :-1]
+        channels -= 1
+    if channels == 1:
+        image = image[:, :, 0]
+    elif channels == 3:
         image = to_gray(image)
+    if image.ndim != 2:
+        raise AnalysisError(
+            f"Expected one greyscale or colour picture, got an array of shape {image.shape}."
+        )
     return to_float(image)
 
 
@@ -301,7 +313,7 @@ def crop_region(gray: FloatArray, top: int, bottom: int, left: int, right: int) 
     row_end = height - bottom
     column_end = width - right
     if row_end <= top or column_end <= left:
-        raise ValueError("Crop margins leave an empty region.")
+        raise AnalysisError("Crop margins leave an empty region.")
     return gray[top:row_end, left:column_end]
 
 
@@ -768,10 +780,12 @@ def run(options: Options) -> int:
     gray = load_gray(options.image)
     os.makedirs(options.outdir, exist_ok=True)
     refuse_to_overwrite(options)
-    try:
-        work = crop_region(gray, options.top, options.bottom, options.left, options.right)
-    except ValueError as error:
-        raise AnalysisError(str(error)) from error
+    work = crop_region(gray, options.top, options.bottom, options.left, options.right)
+    if options.threshold is None and not np.isfinite(work).all():
+        raise AnalysisError(
+            "The region contains pixels that are not finite numbers, so no threshold can be "
+            "derived from it; crop them out or give --threshold."
+        )
     labels, threshold = segment(work, options.polarity, options.threshold)
     pores, summary = summarise(labels, threshold, options)
 
