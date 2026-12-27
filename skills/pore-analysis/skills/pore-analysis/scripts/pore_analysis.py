@@ -59,6 +59,7 @@ FIGURE_OUTPUTS: Final[tuple[str, ...]] = (
 
 RDF_PERIODS: Final[float] = 6
 SHELL_GAP_PERIODS: Final[float] = 0.4
+CORRELATION_PERIODS: Final[float] = 7.5
 
 Polarity = Literal["dark", "light"]
 FloatArray = NDArray[np.float64]
@@ -152,6 +153,7 @@ class Ordering:
     hexagonal_percent: float
     global_psi6: float
     correlation_nm: float | None
+    searched_nm: float
 
 
 @dataclass(frozen=True)
@@ -460,11 +462,11 @@ def correlation_length(points: FloatArray, psi: ComplexArray, a0_px: float) -> f
     """Orientational correlation length (where g6 drops below 1/e), in px."""
     if len(points) < 4 or not np.any(psi):
         return None
-    pairs, distances = pairs_within(points, 8 * a0_px)
+    pairs, distances = pairs_within(points, CORRELATION_PERIODS * a0_px)
     if len(pairs) == 0:
         return None
     correlation = np.real(psi[pairs[:, 0]] * np.conj(psi[pairs[:, 1]]))
-    bins = np.arange(0, 8 * a0_px, a0_px * 0.5)
+    bins = np.arange(CORRELATION_PERIODS * 2 + 1) * (a0_px * 0.5)
     bin_of_pair = np.digitize(distances, bins)
     centers: FloatArray = (bins[:-1] + bins[1:]) / 2
     for k in range(1, len(bins)):
@@ -472,6 +474,12 @@ def correlation_length(points: FloatArray, psi: ComplexArray, a0_px: float) -> f
         if in_bin.any() and correlation[in_bin].mean() < 1 / np.e:
             return float(centers[k - 1])
     return None
+
+
+def searched_distance(points: FloatArray, a0_px: float) -> float:
+    """Largest pair distance correlation_length() looks at; needs at least one pair."""
+    distances = pairs_within(points, CORRELATION_PERIODS * a0_px)[1]
+    return float(distances.max())
 
 
 def tilt_verdict(eccentricities: FloatArray, orientations_deg: FloatArray) -> str:
@@ -517,6 +525,7 @@ def summarise(labels: LabelArray, threshold: float, options: Options) -> tuple[l
             hexagonal_percent=100.0 * (coordination[inner] == 6).mean(),
             global_psi6=abs(psi.mean()),
             correlation_nm=None if xi_px is None else xi_px * nm_per_px,
+            searched_nm=searched_distance(centers, period_px) * nm_per_px,
         )
 
     return pores, Summary(
@@ -589,7 +598,7 @@ def ordering_lines(summary: Summary) -> list[str]:
     reach = (
         f"{xi:.0f} nm (~{xi / period:.1f} periods)"
         if xi
-        else f"> {8 * period:.0f} nm (beyond window)"
+        else f"> {ordering.searched_nm:.0f} nm (no drop up to the largest distance searched)"
     )
     return [
         f"  hexagonal (6 nb): {ordering.hexagonal_percent:.0f} %",

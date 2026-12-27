@@ -524,6 +524,23 @@ def test_pair_correlation_of_one_pair_by_hand() -> None:
     np.testing.assert_allclose(gr.g, [0, 0, 0, 2.2736], atol=1e-4)
 
 
+def test_no_drop_reports_only_the_distance_searched(small_image: Path) -> None:
+    square = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]])
+    assert pa.searched_distance(square, 1.0) == pytest.approx(np.sqrt(2))
+    row = np.column_stack([np.arange(20.0), np.zeros(20)])
+    assert pa.searched_distance(row, 1.0) == 7.0
+
+    options = pa.parse_options([str(small_image), "--scale-px", "50", "--scale-nm", "200"])
+    labels, threshold = pa.segment(pa.load_gray(str(small_image)), "dark", None)
+    _, summary = pa.summarise(labels, threshold, options)
+    assert summary.ordering is not None
+    # The farthest pair is (22, 20) and (88, 98): hypot(66, 78) = 102.18 px, 408.7 nm.
+    no_drop = replace(summary, ordering=replace(summary.ordering, correlation_nm=None))
+    assert "> 409 nm (no drop up to the largest distance searched)" in pa.format_report(
+        no_drop, options, []
+    )
+
+
 def jittered_lattice(jitter: float, seed: int) -> pa.FloatArray:
     points = hex_points(20, 20, 24.0)
     return points + np.random.default_rng(seed).normal(0, jitter, points.shape)
