@@ -59,6 +59,7 @@ FIGURE_OUTPUTS: Final[tuple[str, ...]] = (
 
 RDF_PERIODS: Final[float] = 6
 SHELL_GAP_PERIODS: Final[float] = 0.4
+REJECTED_GRAY: Final[float] = 0.5
 CORRELATION_PERIODS: Final[float] = 7.5
 
 Polarity = Literal["dark", "light"]
@@ -132,6 +133,7 @@ class Options:
 class Pore:
     """One pore that lies fully inside the region; the centre is in pixels."""
 
+    label: int
     center_x: float
     center_y: float
     diameter_nm: float
@@ -346,6 +348,7 @@ def measure_pores(
             continue
         pores.append(
             Pore(
+                label=region.label,
                 center_x=region.centroid[1],
                 center_y=region.centroid[0],
                 diameter_nm=region.equivalent_diameter_area * nm_per_px,
@@ -738,8 +741,12 @@ def write_csv(path: str, pores: Sequence[Pore]) -> None:
             )
 
 
-def write_overlay(work: FloatArray, labels: LabelArray, outdir: str) -> None:
-    overlay = overlay_labels(labels, image=work, bg_label=0, alpha=0.4)
+def write_overlay(work: FloatArray, labels: LabelArray, pores: Sequence[Pore], outdir: str) -> None:
+    """Fill the measured pores with colour and outline the other segmented regions in grey."""
+    measured: BoolArray = np.isin(labels, [pore.label for pore in pores])
+    overlay = overlay_labels(np.where(measured, labels, 0), image=work, bg_label=0, alpha=0.4)
+    rejected = (labels > 0) & ~measured
+    overlay[rejected & ~ndi.binary_erosion(rejected)] = REJECTED_GRAY
     save_image(os.path.join(outdir, "overlay.png"), to_ubyte(np.clip(overlay, 0, 1)))
 
 
@@ -846,7 +853,7 @@ def run(options: Options) -> int:
         file.write(report + "\n")
     write_csv(os.path.join(options.outdir, "pores.csv"), pores)
     if options.figures:
-        write_overlay(work, labels, options.outdir)
+        write_overlay(work, labels, pores, options.outdir)
         try:
             write_figures(work, summary, options.outdir)
         except ImportError:

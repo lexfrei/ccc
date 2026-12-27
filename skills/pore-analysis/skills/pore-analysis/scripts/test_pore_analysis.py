@@ -291,6 +291,28 @@ def test_density_of_a_lattice_is_exact(shift: int, whole: int) -> None:
     assert len(pores) == whole
 
 
+def test_overlay_fills_measured_pores_and_outlines_the_rest(tmp_path: Path) -> None:
+    # The matrix is black, so a pixel is coloured only where the overlay paints it.
+    work = np.zeros((60, 90))
+    labels = np.zeros((60, 90), np.int32)
+    labels[20:30, 20:30] = 1
+    labels[40:50, 0:10] = 2  # cut by the left edge
+    labels[20:22, 60:62] = 3  # 4 px, below --min-pore-px
+    regions = [region for region in pa.region_properties(labels) if region.area >= 10]
+    pores = pa.measure_pores(regions, 60, 90, 1.0)
+    assert [pore.label for pore in pores] == [1]
+    pa.write_overlay(work, labels, pores, str(tmp_path))
+    overlay = pa.read_image(str(tmp_path / "overlay.png"))
+    is_gray = np.ptp(overlay, axis=2) == 0
+    assert not is_gray[20:30, 20:30].any()
+    assert is_gray[labels != 1].all()
+    painted = np.zeros((60, 90), bool)
+    painted[40:50, 0:10] = True
+    painted[41:49, 1:9] = False
+    painted[20:22, 60:62] = True
+    np.testing.assert_array_equal(np.isin(overlay[..., 0], [127, 128]) & is_gray, painted)
+
+
 def test_two_pores_have_no_ordering_and_no_maps(tmp_path: Path) -> None:
     image = save(tmp_path / "two.png", pa.to_ubyte(draw_disks([(50, 40, 9), (50, 80, 9)])))
     out = tmp_path / "out"

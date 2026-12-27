@@ -26,7 +26,7 @@ python3 skills/pore-analysis/scripts/pore_analysis.py image.png --scale-px 68.5 
 | `pore_report.txt` | The report, also printed to stdout |
 | `pores.csv` | One row per measured pore: equivalent-circle diameter, ellipse axes, eccentricity, area |
 | `histograms.png` | Diameters, nearest-neighbour distances, g(r) |
-| `overlay.png` | Segmented regions coloured over the image |
+| `overlay.png` | Measured pores filled with colour; segmented regions left out for their size or for touching the edge have a grey outline |
 | `defect_map.png`, `order_map.png` | Voronoi coordination and local \|psi6\|; written only when ordering is available |
 
 Exit code 0 means the numbers passed the trust check, 2 means they contradict physics or each other, 1 means there is nothing to report: a malformed command line, an unusable image, or no measurable pores.
@@ -51,7 +51,6 @@ Exit code 0 means the numbers passed the trust check, 2 means they contradict ph
 - The correlation length is looked up within 7.5 interpore distances, or up to the farthest pair on a smaller region. When no drop is seen, the report prints that distance as a lower bound. A single far pair is enough to set it.
 - The first g(r) shell of a regular lattice falls exactly on the border of two histogram bins, so rounding decides which bin gets it, and turning the image can move a printed shell by one bin (a twentieth of the interpore distance).
 - The Otsu threshold is the middle of a histogram bin, not its upper end. Pixels in the upper half of the last bin on the dark side count as bright; on generated noisy images this moved porosity by about 0.002 percentage points at most.
-- `overlay.png` colours every segmented region, including those later rejected by `--min-pore-px`, `--max-pore-px` or for touching the edge.
 - Files are written into `--outdir` over whatever has the same name there. Only the input image itself is protected: an input that lies in `--outdir` under the name of an output is refused, unless it was given as a URL. With `--no-figures` only the names of the report and the CSV count; without it every figure name does, even if that figure would be skipped. A run that stops with exit code 1 leaves files of an earlier run in place.
 - Multi-page and animated files are refused, with one gap: a file of three or four greyscale pages cannot be told from one stored colour plane by plane, and is read as a single picture. An alpha channel is ignored. Pixels that are nan or infinite are refused inside the region unless `--threshold` is given; nan then counts as matrix.
 

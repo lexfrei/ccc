@@ -71,7 +71,7 @@ The core returns exit code **2** when results contradict physics or themselves (
 
 ## Step 5 — Verify the overlay, then report
 
-Read `overlay.png`: every pore should be coloured and nothing spurious (panel text, debris, merged blobs) should be. If pores are missed or junk is caught, adjust polarity / threshold / crop / `--min-pore-px` and re-run. Only after the overlay looks right, quote absolute sizes.
+Read `overlay.png`: every measured pore is filled with colour, and a region that was segmented but left out (too small, too large, or touching the edge) has a thin grey outline. Every pore away from the edges should be coloured and nothing spurious (panel text, debris, merged blobs) should be. If pores are missed or junk is caught, adjust polarity / threshold / crop / `--min-pore-px` and re-run. Only after the overlay looks right, quote absolute sizes.
 
 The pore count and the pore density follow different rules: the count (and `pores.csv`) leaves out every pore cut by an edge, while the density uses an unbiased counting frame that keeps those cut by the top or left edge. Quote the printed density; do not divide the count by the area.
 
