@@ -388,19 +388,21 @@ def test_list_item_without_a_wrap_passes() -> None:
     )
 
 
-def test_line_of_nothing_but_markers_is_judged_in_time() -> None:
-    event = {
-        "tool_name": "Write",
-        "tool_input": {"file_path": "/r/a.md", "content": "- " * 20_000 + "x\n\n" + WRAPPED},
-    }
-    done = subprocess.run(
-        [sys.executable, str(HOOK)],
-        input=json.dumps(event).encode(),
-        capture_output=True,
-        timeout=5,
-        check=False,
-    )
-    assert done.returncode == 2, done
+def test_long_line_is_judged_in_time() -> None:
+    lines = {"markers": "- " * 20_000 + "x", "spaces in a tag": "<a" + " " * 50_000 + "x>y"}
+    for name, line in lines.items():
+        event = {
+            "tool_name": "Write",
+            "tool_input": {"file_path": "/r/a.md", "content": f"{line}\n\n{WRAPPED}"},
+        }
+        done = subprocess.run(
+            [sys.executable, str(HOOK)],
+            input=json.dumps(event).encode(),
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        assert done.returncode == 2, (name, done)
 
 
 def test_heading_counts_up_to_three_columns_deep() -> None:

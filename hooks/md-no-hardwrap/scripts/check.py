@@ -144,7 +144,7 @@ _RE_DELIMITER_CELL: Final[re.Pattern[str]] = re.compile(r"^:?-+:?$")
 # title line still gets paired with its underline without triggering)
 _RE_SETEXT_UNDERLINE: Final[re.Pattern[str]] = re.compile(r"^\s*(=+|-+)\s*$")
 _RE_ADMONITION_OPENER: Final[re.Pattern[str]] = re.compile(r"^\s*(\?\?\?|!!!)")
-_RE_HTML_BLOCK: Final[re.Pattern[str]] = re.compile(r"^\s*</?[a-zA-Z][^>]*>?\s*$")
+_RE_HTML_BLOCK: Final[re.Pattern[str]] = re.compile(r"^\s*</?[a-zA-Z][^>]*(?:>\s*)?$")
 _RE_HTML_COMMENT_OPEN: Final[re.Pattern[str]] = re.compile(r"^\s*<!--")
 # A backtick fence has no backtick after the opening run; "```a``` b" is prose.
 _RE_FENCE_OPEN: Final[re.Pattern[str]] = re.compile(r"^\s*(`{3,}(?!.*`)|~{3,})")
