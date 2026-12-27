@@ -20,7 +20,7 @@ Four decisions keep it quiet in the right places.
 When the guard cannot judge a command, it refuses it instead of letting it through. There are three such cases.
 
 - The hook input cannot be read: it is not JSON, or a field the guard needs (`tool_name`, `hook_event_name`, `tool_input`, `tool_input.command`) is missing or has the wrong type, or the event is neither `PreToolUse` nor `PostToolUse`. The guard then does not know what the command is, so it refuses any Bash call, not only a push. Only a bad `cwd` is different: it matters for the commands the guard has to judge. If Claude Code changes its hook input format in such a way, every Bash call is refused until the plugin is updated or disabled.
-- `git` cannot be started, runs longer than 10 seconds, or fails with an error, while the command is one the guard has to judge. Other commands never get as far as calling `git`, so they run as usual. A directory without a repository, a repository without commits, and a missing `origin` or `user.email` are normal answers, not failures.
+- `git` cannot be started, runs longer than 10 seconds, or fails with an error, while the command is one the guard has to judge. Only a failure in the session's repository counts; another one that the command names is skipped. Other commands never get as far as calling `git`, so they run as usual. A directory without a repository, a repository without commits, and a missing `origin` or `user.email` are normal answers, not failures.
 - The hook itself fails or runs out of its 15 seconds. The `PreToolUse` hook sets `onFailure` to `block`, which needs Claude Code v2.1.295 or later; before that version such a failure lets the command run. This also covers a missing `python3`: every Bash call is refused until it is installed.
 
 The refusal says what went wrong. To turn the guard off, run `claude plugin disable trailer-guard@claude-code-companions` in a terminal outside the session and restart the session. `PostToolUse` runs after the command and cannot stop it, so there the guard reports that the trailers were not checked.
@@ -36,7 +36,7 @@ The guard catches a publish made by oversight, in commands written the way peopl
 - The command is read for certain. Then what it runs decides: `git push` is refused while defects remain, and `git commit --message "stop git push"` or `grep "git push" README.md` is not.
 - The reading is not certain. Then a mention decides: if the text has the words of a guarded command in it, such as `git` and `push`, together or apart, the command is refused while defects remain, and the message says what stood in the way. Without a mention it runs.
 
-On a branch without defects neither of them refuses anything.
+Where there are no defects, neither of them refuses anything.
 
 A command is read for certain only when it is made of nothing but the following. The list is `MODELLED` in `scripts/trailer_guard.py`.
 
@@ -58,10 +58,23 @@ The refusal goes away once the commits are repaired, and the repair commands abo
 
 If a command publishes nothing and cannot wait, write it so that it can be read: put a wrapped or generated command in a call of its own, and a text that names the publishing command in a file.
 
+Before a publish the guard judges the repository of the session and every other one whose path is written out in the command as a directory: after `cd`, `pushd`, `-C`, `--git-dir` or `--work-tree`, or in a variable that the same command sets to a path and uses there. A relative path starts at the directory of the session. `~`, `$HOME` and `${HOME}` are filled in after one of these words. It makes no difference whether the command goes there at all, in what order, where the publish runs, or whether the path stands in a quoted text: a defect in any of these repositories blocks the command, and the report names the repository if it is not the session's. So a defect in the session's repository holds up a publish from another directory as well. A path that leads to no directory or to no repository is skipped, one to the `.git` file of a linked worktree included, and so is the session's directory if it is gone and the command names another. The report after a command is always about the directory of the session.
+
 What stays outside:
 
 - A command written only to get past the guard. Such forms are listed here when they become known, and are not fixed.
 - A publish the text does not mention. `make release`, a script on disk, a `git` alias, or `$tool push` with `tool=git` set in an earlier call goes through. In a test with generated commands all 193 that publish this way and name no guarded command went through; of the 1786 that do name one, none did.
+- A defect in another repository whose path is not written out. The guard is no shell and does not work a path out, so it misses one that comes from:
+  - a loop over directories, a parameter expansion such as `${d%/}` or `${DIR:-/x}`, a brace expansion, a pattern, or `$(...)`;
+  - a variable made from another one, `$HOME` included, as in `d="$HOME/repo"; cd "$d"`;
+  - quoting that takes a shell to undo: a quote or an operator such as `&` or `(` inside a quoted path, escaped quotes in a quoted script, or `$'...'`;
+  - an array, `read`, `xargs`, or a variable or a directory left by an earlier call;
+  - an earlier directory change in the same command, as in `cd /work && cd repo && git push` or `bash -c 'cd /work; git -C repo push'`;
+  - any other place in the command, such as `GIT_DIR=` or the working directory given to a `python3` program.
+- More than 32 other directories in one command.
+- What the command itself does before it publishes. The guard looks at the commits that are there when the command starts, so when a commit or a switch to another branch and `&& git push` are on one line, it does not see the new commit or the other branch. The report after the command does.
+- Another branch named in the push. `git push origin other` is judged by the branch that is checked out.
+- A publish that git starts by a made-up name, as `git merge --strategy push` does.
 - Files the command writes. `git push` written to `.git/hooks/pre-commit` or `.git/config` by a program that is read for certain, such as `echo`, runs later, and the guard does not follow it.
 - What a command will do. `false && git push` and `git push origin --help` are refused although they publish nothing. Only a guarded command with `--help` or `-h` right after it counts as a request for help.
 

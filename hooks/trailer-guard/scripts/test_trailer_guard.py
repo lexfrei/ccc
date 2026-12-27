@@ -1938,6 +1938,262 @@ def test_an_uncertain_reading_has_its_own_message() -> None:
         assert code == 2 and len(long) < len(err) + 100, long
 
 
+def neighbours(tmp: str) -> tuple[str, str]:
+    """Two repositories side by side: a clean one and one with a defect."""
+    repos: list[str] = []
+    for name, message in (("clean", "feat: a\n\n" + SIGNOFF + "\n"), ("leaky", LEAKY)):
+        (Path(tmp) / name).mkdir()
+        repos.append(make_repo(str(Path(tmp) / name)))
+        commit(repos[-1], message)
+    return repos[0], repos[1]
+
+
+# Ways to name the repository `{}` in a command that publishes. Whether the publish
+# runs there or in the directory of the session does not matter.
+NAMED = (
+    "git -C {} push",
+    "git --no-pager -C '{}' push",
+    "git --git-dir {}/.git push",
+    "git --git-dir={}/.git --work-tree=/ push",
+    "git --git-dir=/new --work-tree={} push",
+    "cd {} && git push",
+    "cd -P -- {} && gh pr create --fill",
+    'cd "{}"\ngit status\ngit push',
+    "pushd {} && git push && popd",
+    "(cd {} && git status); git push",
+    "echo $(cd {}; pwd) && git push",
+    "cd {} && sleep 1 & git push",
+    "cd {} | cat; git push",
+    "timeout 5 cd {}; git push",
+    "! cd {} >new/x && git push",
+    "cd new && cd {}; git push",
+    "cd {}; cd new; cd - && git push",
+    "pushd {}; pushd new; popd; git push",
+    "pushd\ncd {}; git push",
+    "for i in 1 2; do git push; cd {}; done",
+    "while git push; do cd {}; done",
+    "test -d x && cd {}; git push",
+    "if ls; then cd {}; fi; git push",
+    "d={}; cd $d && git push",
+    "d='{}' && git -C \"${{d}}\" push",
+    'export d={}\ncd "$d"\ngit push',
+    "d={}/..; cd $d/repo && git push",
+    "d={}; d=/; git -C $d push",
+    "git -C\\\n  {} push",
+    "cd {} && make && git push",
+    "timeout 60 bash -c 'git -C {} push'",
+    "sudo git --git-dir={}/.git push",
+)
+
+
+def test_the_session_and_every_named_repository_are_judged() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        for form in NAMED:
+            for path in (leaky, "../../leaky/repo"):
+                command = form.format(path)
+                code, err = run_hook(clean, command=command, event="PreToolUse")
+                assert code == 2 and "Claude-Session line" in err, (command, err)
+                assert f"In `{os.path.realpath(leaky)}` (run the repair there)" in err, err
+            command = form.format(clean)
+            code, err = run_hook(leaky, command=command, event="PreToolUse")
+            assert code == 2 and "Claude-Session line" in err, (command, err)
+            assert "In `" not in err, err
+            assert run_hook(clean, command=command, event="PreToolUse") == (0, ""), command
+
+
+def test_a_repository_is_reported_once() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        command = f"cd {leaky} && ls && git -C {leaky}/.git/.. push"
+        for cwd in (clean, leaky):
+            _, err = run_hook(cwd, command=command, event="PreToolUse")
+            assert err.count("Trailer guard:") == 1, err
+
+
+def test_a_path_with_a_space_is_found() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        (Path(tmp) / "a b").symlink_to(leaky)
+        escaped = f"{tmp}/a\\ b"
+        for command in (
+            f"cd {escaped} && git push",
+            f"cd '{tmp}/a b' && git push",
+            f'd="{tmp}/a b"; git -C "$d" push',
+        ):
+            code, _ = run_hook(clean, command=command, event="PreToolUse")
+            assert code == 2, command
+
+
+def test_the_number_of_named_directories_is_limited() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        places = [str(Path(tmp) / str(number)) for number in range(33)]
+        for place in places:
+            os.mkdir(place)
+        command = "; ".join(f"cd {place}" for place in places)
+        assert trailer_guard.named_places(command, tmp) == places[:32]
+        values = " ".join(f"d={place}" for place in places)
+        assert trailer_guard.named_places(f"{values}; cd $d", tmp) == places[:32]
+
+
+def test_a_path_that_is_not_written_out_is_not_followed() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        above = os.path.dirname(leaky)
+        (Path(above) / "(1)").symlink_to(leaky)
+        for command in (
+            f"for d in {leaky}; do git -C $d push; done",
+            f"d={leaky}/; cd ${{d%/}} && git push",
+            f"cd ${{DIR:-{leaky}}} && git push",
+            f"cd {above}/{{repo,x}} && git push",
+            f"cd {above}/* && git push",
+            f"cd $(echo {leaky}) && git push",
+            f"cd {above} && cd repo && git push",
+            f"bash -c 'cd {above}; git -C repo push'",
+            f"GIT_DIR={leaky}/.git git push",
+            'cd "$d" && git push',
+            f"d={leaky}; git push",
+            f'a={above}; d="$a/repo"; cd "$d" && git push',
+            f"cd '{above}/(1)' && git push",
+            f'bash -c "cd \\"{leaky}\\" && git push"',
+            f"cd $'{leaky}' && git push",
+        ):
+            assert run_hook(clean, command=command, event="PreToolUse") == (0, ""), command
+            code, _ = run_hook(leaky, command=command, event="PreToolUse")
+            assert code == 2, command
+
+
+# Names that no file can have, or that lead to no directory.
+IMPOSSIBLE = (
+    "\ud83d",
+    "a\udc80b",
+    "a\0b",
+    "x" * 300,
+    "x/" * 3000,
+    "/dev/null",
+    "/dev/null/a",
+    "locked",
+    "loop",
+    "~\ud83d",
+    "~nobody-by-that-name",
+    "[",
+    "\\",
+    "",
+)
+REACHED = (
+    "cd '{}' && git push",
+    "x=1; cd ./{}/*; git push",
+    "pushd {}; popd; git push",
+    "cd {}/..; git push",
+    "git -C '{}' push",
+    'git -C "{}" --git-dir="{}" push',
+    "git --git-dir={}/.git push",
+    "GIT_DIR='{}' git push",
+    "d='{}'; cd $d/* && git push",
+    "for d in {} '{}'; do git -C \"$d\" push; done",
+    "bash -c 'cd {} && git push'",
+)
+
+
+def test_a_path_that_cannot_exist_is_only_not_known() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        for repo in (clean, leaky):
+            (Path(repo) / "locked").mkdir(mode=0)
+            (Path(repo) / "loop").symlink_to("loop")
+        for form in REACHED:
+            for name in IMPOSSIBLE:
+                command = form.replace("{}", name)
+                answer, _ = trailer_guard.invokes(command, trailer_guard.PUBLISHING)
+                assert answer is not Answer.NO, ascii(command)
+                for place in trailer_guard.named_places(command, clean):
+                    trailer_guard.repo_root(place)
+            command = form.replace("{}", "\ud83d")
+            assert run_hook(clean, command=command, event="PreToolUse") == (0, ""), ascii(command)
+            code, err = run_hook(leaky, command=command, event="PreToolUse")
+            assert code == 2 and "trailer-guard blocked this command" in err, ascii((command, err))
+
+
+def test_a_git_failure_counts_only_in_the_session_repository() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        broken = str(Path(tmp) / "broken")
+        git(tmp, "init", "--quiet", broken)
+        (Path(broken) / ".git" / "config").write_text("[broken\n")
+        command = f"cd {broken} && make; git push"
+        assert run_hook(clean, command=command, event="PreToolUse") == (0, "")
+        code, err = run_hook(leaky, command=command, event="PreToolUse")
+        assert code == 2 and "Claude-Session line" in err, err
+        for command in ("git push", f"git -C {clean} push"):
+            code, err = run_hook(broken, command=command, event="PreToolUse")
+            assert code == 2 and "could not inspect the repository" in err, (command, err)
+
+
+def test_the_repair_of_an_enclosing_repository_names_it() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        _, leaky = neighbours(tmp)
+        inner = str(Path(leaky) / "inner")
+        git(leaky, "init", "--quiet", inner)
+        code, err = run_hook(inner, command="cd .. && git push", event="PreToolUse")
+        assert code == 2 and f"In `{os.path.realpath(leaky)}`" in err, err
+
+
+def test_a_directory_under_home_is_looked_for() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        for command in ('cd "$HOME/repo" && git push', "git -C ~/repo push"):
+            payload = {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "Bash",
+                "tool_input": {"command": command},
+                "cwd": clean,
+            }
+            env = {**GIT_ENV, "HOME": str(Path(leaky).parent)}
+            code, err = run_raw(json.dumps(payload).encode(), env)
+            assert code == 2, (command, err)
+
+
+def test_a_repository_without_a_work_tree_is_judged() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        bare = str(Path(tmp) / "bare.git")
+        git(leaky, "clone", "--quiet", "--bare", leaky, bare)
+        git(bare, "update-ref", "refs/remotes/origin/main", "refs/heads/main")
+        for command, cwd in ((f"git --git-dir={bare} push", clean), ("git push", bare)):
+            code, err = run_hook(cwd, command=command, event="PreToolUse")
+            assert code == 2 and "it would publish" in err, (command, err)
+            assert "has no work tree" in err and "git worktree add" in err, err
+        tree = str(Path(tmp) / "tree")
+        git(bare, "worktree", "add", "--quiet", tree, "feature")
+        _, err = run_hook(tree, command="git push", event="PreToolUse")
+        assert "has no work tree" not in err and "git rebase" in err, err
+
+
+def test_a_session_directory_that_is_gone_does_not_matter() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        gone = str(Path(tmp) / "gone")
+        for form in (
+            "cd {} && git push",
+            "git -C {} push",
+            "cd {} && make && git push",
+            "d={}; cd $d && git push",
+        ):
+            assert run_hook(gone, command=form.format(clean), event="PreToolUse") == (0, ""), form
+            code, err = run_hook(gone, command=form.format(leaky), event="PreToolUse")
+            assert code == 2 and "Claude-Session line" in err, (form, err)
+        # There is nothing left to judge.
+        code, err = run_hook(gone, command="git push", event="PreToolUse")
+        assert code == 2 and "could not inspect the repository" in err, err
+        assert run_hook(gone, command=f"git worktree remove {gone}; git checkout main") == (0, "")
+
+
+def test_a_report_after_the_command_is_about_the_session_repository() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        clean, leaky = neighbours(tmp)
+        assert run_hook(clean, command=f"git -C {leaky} commit") == (0, "")
+
+
 def test_a_stack_publish_judges_a_layer_already_on_a_remote() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         repo = make_stack(tmp, lower=LEAKY)

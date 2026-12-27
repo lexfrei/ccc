@@ -52,6 +52,7 @@ a session URL is never valid in a commit message.
 from __future__ import annotations
 
 import enum
+import itertools
 import json
 import os
 import re
@@ -182,9 +183,9 @@ MODELLED: Final = Modelled(
     programs=names(
         ": [ awk basename break cat cd cmp col column comm continue cp cut date diff dirname du "
         "echo egrep exit export false fgrep file fold grep head jobs jq kill ln ls md5 mkdir "
-        "mktemp mv nl paste pgrep printf ps pwd read readlink realpath return rm rmdir seq set "
-        "shasum shift sleep sort stat tac tail tee test touch tr true type uname uniq unset "
-        "uptime wait wc which whoami"
+        "mktemp mv nl paste pgrep popd printf ps pushd pwd read readlink realpath return rm rmdir "
+        "seq set shasum shift sleep sort stat tac tail tee test touch tr true type uname uniq "
+        "unset uptime wait wc which whoami"
     ),
     git=names(
         "add am apply blame branch bundle cat-file check-ignore checkout cherry cherry-pick clean "
@@ -293,6 +294,16 @@ LIVE_VARIABLE_RE: Final[re.Pattern[str]] = re.compile(
 )
 # Values that make even such a variable harmless.
 IDLE_VALUES: Final[tuple[str, ...]] = ("", ":", "true", "cat", "/dev/null")
+# No operators inside quotes, for what looks like a quoted path there may be what is
+# between two of them.
+WRITTEN: Final[str] = r"""((?:"[^"\n;&|()<>]*"|'[^'\n;&|()<>]*'|\\.|[^\s\\"'`;&|()<>])+)"""
+PLACE_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:\b(?:cd|pushd)(?:[ \t]+-[-\w]+)*[ \t]+|-C[ \t]*|--(?:git-dir|work-tree)[= \t][ \t]*)"
+    + WRITTEN
+)
+SETTING_RE: Final[re.Pattern[str]] = re.compile(rf"\b(\w+)={WRITTEN}")
+VARIABLE_RE: Final[re.Pattern[str]] = re.compile(r"\$\{?(\w+)\}?")
+PLACES_LIMIT: Final[int] = 32
 # Stands in a word for what only a running shell knows. A shell drops NUL bytes,
 # so none is left in the command itself.
 UNKNOWN: Final[str] = "\0"
@@ -840,6 +851,41 @@ def invokes(command: str, verbs: Verbs) -> tuple[Answer, str]:
     return Answer.NO, ""
 
 
+def named_places(command: str, cwd: str) -> list[str]:
+    """The directories whose path stands in the command, whether or not it goes there."""
+    text = command.replace("\0", "").replace("\\\n", "")
+    values = {"HOME": [os.path.expanduser("~")]}
+    for name, value in SETTING_RE.findall(text):
+        values.setdefault(name, []).append(unquoted(value))
+    paths = [path for written in PLACE_RE.findall(text) for path in filled(written, values)]
+    found = dict.fromkeys(os.path.join(cwd, with_home(path)) for path in paths)
+    return [place for place in found if can_enter(place)][:PLACES_LIMIT]
+
+
+def filled(written: str, values: dict[str, list[str]]) -> list[str]:
+    """The path with every value that the command itself writes out for a variable in it."""
+    # Every second piece is the name of a variable.
+    pieces = VARIABLE_RE.split(unquoted(written))
+    options = [values.get(piece, []) if at % 2 else [piece] for at, piece in enumerate(pieces)]
+    return list(map("".join, itertools.islice(itertools.product(*options), PLACES_LIMIT)))
+
+
+def unquoted(written: str) -> str:
+    return re.sub(r"\\(.)|[\"']", r"\1", written)
+
+
+def with_home(path: str) -> str:
+    try:
+        return os.path.expanduser(path)
+    except ValueError:
+        # No user has such a name.
+        return path
+
+
+def can_enter(place: str) -> bool:
+    return os.path.isdir(place) and os.access(place, os.X_OK)
+
+
 def run_git(args: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
     # Paths, names and messages are UTF-8 whatever the locale says, and bytes that
     # are not survive the way out of git and back in.
@@ -888,12 +934,15 @@ def resolve(revision: str, cwd: str) -> str | None:
 
 
 def repo_root(cwd: str) -> str | None:
-    """The work tree to judge, or None where there is none."""
+    """The repository to judge, or None where there is none."""
     args = ["rev-parse", "--show-toplevel"]
     done = run_git(args, cwd)
     if done.returncode == 0:
         return done.stdout.strip()
-    if "not a git repository" in done.stderr or "must be run in a work tree" in done.stderr:
+    if "must be run in a work tree" in done.stderr:
+        directory = git(["rev-parse", "--absolute-git-dir"], cwd)
+        return os.path.dirname(directory) if os.path.basename(directory) == ".git" else directory
+    if "not a git repository" in done.stderr:
         return None
     raise failure(args, done)
 
@@ -1261,11 +1310,33 @@ def main() -> int:
     if request.cwd is None:
         return not_judged("could not read the hook input: cwd is not a path", request.before)
 
-    try:
-        root = repo_root(request.cwd)
-        reports = reports_for(root, whole_stack, request.before) if root else []
-    except GitFailedError as error:
-        return not_judged(f"could not inspect the repository: {error}", request.before)
+    named = named_places(request.command, request.cwd) if request.before else []
+    places = [request.cwd, *named]
+    # The session's directory may be gone, as that of a removed worktree.
+    if not can_enter(request.cwd) and (named or not request.before):
+        places = named
+    seen: set[str | None] = set()
+    reports: list[str] = []
+    for place in places:
+        try:
+            root = repo_root(place)
+            if root is None or root in seen:
+                continue
+            found = reports_for(root, whole_stack, request.before)
+            is_bare = git(["rev-parse", "--is-inside-work-tree"], root) == "false"
+        except GitFailedError as error:
+            if place == request.cwd:
+                return not_judged(f"could not inspect the repository: {error}", request.before)
+            continue
+        seen.add(root)
+        if found and is_bare:
+            reports.append(
+                f"In `{root}`, which has no work tree (get one with `git worktree add <path> "
+                "<branch>` and run the repair there):"
+            )
+        elif found and place != request.cwd:
+            reports.append(f"In `{root}` (run the repair there):")
+        reports += found
     if not reports:
         return 0
 
