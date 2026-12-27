@@ -308,6 +308,14 @@ def test_missing_matplotlib_keeps_the_numbers(
     ("disks", "options", "message"),
     [
         (DISKS, ["--scale-px", "0"], "--scale-px must be positive."),
+        (DISKS, ["--scale-px", "nan"], "--scale-px must be a finite number."),
+        (DISKS, ["--scale-nm", "-200"], "--scale-nm must be positive."),
+        (DISKS, ["--scale-nm", "inf"], "--scale-nm must be a finite number."),
+        (DISKS, ["--kp", "0"], "--kp must be positive."),
+        (DISKS, ["--top", "-40"], "--top must not be negative."),
+        (DISKS, ["--bottom", "-1"], "--bottom must not be negative."),
+        (DISKS, ["--left", "-1"], "--left must not be negative."),
+        (DISKS, ["--right", "-1"], "--right must not be negative."),
         (DISKS, ["--top", "115"], "Crop margins leave an empty region."),
         (DISKS, ["--left", "100", "--right", "35"], "Crop margins leave an empty region."),
         (

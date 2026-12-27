@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import math
 import os
 import sys
 from collections.abc import Callable, Sequence
@@ -244,8 +245,23 @@ def parse_options(argv: Sequence[str] | None) -> Options:
         figures=not args.no_figures,
         zones=args.zones,
     )
-    if options.scale_px <= 0:
-        raise AnalysisError("--scale-px must be positive.")
+    for flag, value in (
+        ("--scale-px", options.scale_px),
+        ("--scale-nm", options.scale_nm),
+        ("--kp", options.kp),
+    ):
+        if value <= 0:
+            raise AnalysisError(f"{flag} must be positive.")
+        if not math.isfinite(value):
+            raise AnalysisError(f"{flag} must be a finite number.")
+    for flag, margin in (
+        ("--top", options.top),
+        ("--bottom", options.bottom),
+        ("--left", options.left),
+        ("--right", options.right),
+    ):
+        if margin < 0:
+            raise AnalysisError(f"{flag} must not be negative.")
     return options
 
 
