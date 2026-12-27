@@ -196,7 +196,7 @@ Ordering (hexagonal % and psi6 over pores with a closed Voronoi cell):
   local |psi6|:     0.97 (1=perfect hexagon)
   global |<psi6>|:  0.97
   orient. corr. xi: 419 nm (~2.8 periods)
-  g(r) shells:      1 resolved at 156 nm
+  g(r) shells:      1 resolved at 160 nm
 ------------------------------------------------------------
 Process (AAO inference):
   est. voltage:     ~61 V (interpore 152 nm / 2.5 nm/V)
@@ -577,18 +577,20 @@ def test_uncorrelated_points_average_one() -> None:
     gr = pa.pair_correlation(points, (side, side), rmax)
     assert gr is not None
     # Weighting each shell by its radius turns the mean into pairs found / pairs expected.
-    # Expected: 4000^2 / 1000^2 * pi * 20^2 / 2 = 10053 pairs, so one sigma is 1 / sqrt(10053).
+    # The bins cover 1/12 to 20 + 1/12 px, so 4000^2 / 1000^2 * pi * 403.33 / 2 = 10137 pairs
+    # are expected and one sigma is 1 / sqrt(10137).
     mean = np.average(gr.g, weights=gr.r_px)
     # The missing edge correction, 4r / (pi L) - r^2 / (pi L^2), averaged with weight r.
     edge_loss = 4 * (2 / 3 * rmax) / (np.pi * side) - (rmax**2 / 2) / (np.pi * side**2)
-    assert abs(mean - (1 - edge_loss)) < 3 / np.sqrt(10053)
+    assert abs(mean - (1 - edge_loss)) < 3 / np.sqrt(10137)
 
 
 def test_pair_correlation_of_one_pair_by_hand() -> None:
-    gr = pa.pair_correlation(np.array([[0.0, 0.0], [3.5, 0.0]]), (10, 10), 4.0, nbins=4)
+    gr = pa.pair_correlation(np.array([[0.0, 0.0], [3.2, 0.0]]), (10, 10), 4.0, nbins=4)
     assert gr is not None
-    # One pair in the shell 3..4: 1 / (2^2 / 100 * pi * 3.5 * 1) = 2.2736.
-    np.testing.assert_allclose(gr.g, [0, 0, 0, 2.2736], atol=1e-4)
+    np.testing.assert_allclose(gr.r_px, [1, 2, 3, 4])
+    # One pair in the shell 2.5..3.5: 1 / (2^2 / 100 * pi * 3 * 1) = 2.6526.
+    np.testing.assert_allclose(gr.g, [0, 0, 2.6526, 0], atol=1e-4)
 
 
 def test_no_drop_reports_only_the_distance_searched(small_image: Path) -> None:
@@ -618,7 +620,7 @@ def jittered_lattice(jitter: float, seed: int) -> pa.FloatArray:
     [
         (np.random.default_rng(7).random((400, 2)) * [480, 416], 0),
         (jittered_lattice(3.0, 7), 4),
-        (jittered_lattice(0.6, 7), 7),
+        (jittered_lattice(0.6, 7), 6),
     ],
     ids=["random", "3 px jitter", "0.6 px jitter"],
 )
@@ -628,11 +630,18 @@ def test_noise_is_not_a_shell(points: pa.FloatArray, shells: int) -> None:
     assert len(gr.peaks) == shells
 
 
-def test_first_shell_of_a_perfect_lattice_is_the_lattice_constant() -> None:
-    gr = pa.pair_correlation(hex_points(20, 20, 24.0), (416, 480), 6 * 24.0)
+@pytest.mark.parametrize("rounding", [1 - 1e-12, 1, 1 + 1e-12])
+def test_first_shell_of_a_perfect_lattice_is_the_lattice_constant(rounding: float) -> None:
+    gr = pa.pair_correlation(hex_points(20, 20, 24.0) * rounding, (416, 480), 6 * 24.0)
     assert gr is not None
-    # Bins are 144 / 120 = 1.2 px wide and the distance 24 is a border between two of them.
-    assert abs(gr.r_px[gr.peaks[0]] - 24.0) <= 0.6 + 1e-9
+    assert gr.r_px[gr.peaks[0]] == pytest.approx(24.0)
+
+
+def test_the_last_bin_is_complete() -> None:
+    # Bins are 1 px wide and centred on whole numbers, so 120.4 belongs to the last one.
+    gr = pa.pair_correlation(np.array([[0.0, 0.0], [120.4, 0.0]]), (200, 200), 120.0)
+    assert gr is not None
+    assert np.flatnonzero(gr.g).tolist() == [119]
 
 
 def separate_pairs(distances: Sequence[float]) -> pa.FloatArray:

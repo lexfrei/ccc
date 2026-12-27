@@ -460,15 +460,20 @@ def pair_correlation(
     far translational order persists. rmax_px is RDF_PERIODS interpore distances.
     A peak is a shell when it exceeds 1 by three standard deviations of the pair
     count that uncorrelated points would give in that bin.
+
+    Bins are centred on multiples of rmax_px / nbins. The interpore distance is one
+    of them and is also the distance of a real pair, so as a bin border it would
+    let rounding decide where the first shell lands.
     """
     n = len(points)
     if n < 2:
         return None
     height, width = shape
-    pairs, distances = pairs_within(points, rmax_px)
+    half_bin = rmax_px / nbins / 2
+    pairs, distances = pairs_within(points, rmax_px + half_bin)
     if len(pairs) == 0:
         return None
-    hist, edges = np.histogram(distances, bins=nbins, range=(0, rmax_px))
+    hist, edges = np.histogram(distances, bins=nbins, range=(half_bin, rmax_px + half_bin))
     r = (edges[:-1] + edges[1:]) / 2
     rho = n / (height * width)
     with np.errstate(divide="ignore", invalid="ignore"):
