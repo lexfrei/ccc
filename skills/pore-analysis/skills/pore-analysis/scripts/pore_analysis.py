@@ -419,7 +419,13 @@ def voronoi_coordination(points: FloatArray) -> IntArray:
 def pair_correlation(
     points: FloatArray, shape: tuple[float, float], rmax_px: float, nbins: int = 120
 ) -> PairCorrelation | None:
-    """Radial distribution function g(r): positional/translational ordering.
+    """Radial distribution function g(r) = A / N^2 * <pairs (i != j) at r> / (2 pi r dr).
+
+    A is the region area. N^2 / A * pi r dr is the number of distinct pairs that
+    uncorrelated points would put into a shell, so g(r) is 1 for them. Every pore
+    counts as a centre and every shell as a full ring: there is no edge
+    correction, and in a region H x W the estimate is low by the fraction
+    2r(H + W) / (pi H W) - r^2 / (pi H W) for r up to the shorter side.
 
     Distinct from the orientational g6(r) in correlation_length(). g(r) peaks at
     successive coordination shells; the number of resolved peaks measures how
@@ -436,7 +442,7 @@ def pair_correlation(
     r = (edges[:-1] + edges[1:]) / 2
     rho = n / (height * width)
     with np.errstate(divide="ignore", invalid="ignore"):
-        g = hist / (rho * n * 2 * np.pi * r * (edges[1] - edges[0]))
+        g = hist / (rho * n * np.pi * r * (edges[1] - edges[0]))
     g = np.nan_to_num(g)
     peaks: IntArray = find_peaks(g, height=1.1)[0]
     return PairCorrelation(r, g, peaks)

@@ -196,7 +196,7 @@ Ordering:
   local |psi6|:     0.82 (1=perfect hexagon)
   global |<psi6>|:  0.81
   orient. corr. xi: 419 nm (~2.8 periods)
-  g(r) shells:      1 resolved at 156 nm
+  g(r) shells:      4 resolved at 156, 171, 270, 308 nm
 ------------------------------------------------------------
 Process (AAO inference):
   est. voltage:     ~61 V (interpore 152 nm / 2.5 nm/V)
@@ -502,6 +502,26 @@ def test_voronoi_coordination_of_a_hexagon() -> None:
 def test_pair_correlation_needs_a_pair() -> None:
     assert pa.pair_correlation(np.zeros((1, 2)), (10, 10), 5.0) is None
     assert pa.pair_correlation(np.array([[0.0, 0.0], [9.0, 0.0]]), (10, 10), 5.0) is None
+
+
+def test_uncorrelated_points_average_one() -> None:
+    n, side, rmax = 4000, 1000.0, 20.0
+    points = np.random.default_rng(11).random((n, 2)) * side
+    gr = pa.pair_correlation(points, (side, side), rmax)
+    assert gr is not None
+    # Weighting each shell by its radius turns the mean into pairs found / pairs expected.
+    # Expected: 4000^2 / 1000^2 * pi * 20^2 / 2 = 10053 pairs, so one sigma is 1 / sqrt(10053).
+    mean = np.average(gr.g, weights=gr.r_px)
+    # The missing edge correction, 4r / (pi L) - r^2 / (pi L^2), averaged with weight r.
+    edge_loss = 4 * (2 / 3 * rmax) / (np.pi * side) - (rmax**2 / 2) / (np.pi * side**2)
+    assert abs(mean - (1 - edge_loss)) < 3 / np.sqrt(10053)
+
+
+def test_pair_correlation_of_one_pair_by_hand() -> None:
+    gr = pa.pair_correlation(np.array([[0.0, 0.0], [3.5, 0.0]]), (10, 10), 4.0, nbins=4)
+    assert gr is not None
+    # One pair in the shell 3..4: 1 / (2^2 / 100 * pi * 3.5 * 1) = 2.2736.
+    np.testing.assert_allclose(gr.g, [0, 0, 0, 2.2736], atol=1e-4)
 
 
 def test_correlation_length_boundaries() -> None:
