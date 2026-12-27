@@ -191,10 +191,10 @@ Pore shape (ellipse):
 Lattice:
   interpore dist.:  152 nm (CV 4 %)
   wall thickness:   90 nm
-Ordering:
+Ordering (hexagonal % and psi6 over pores with a closed Voronoi cell):
   hexagonal (6 nb): 50 %
-  local |psi6|:     0.82 (1=perfect hexagon)
-  global |<psi6>|:  0.81
+  local |psi6|:     0.97 (1=perfect hexagon)
+  global |<psi6>|:  0.97
   orient. corr. xi: 419 nm (~2.8 periods)
   g(r) shells:      1 resolved at 156 nm
 ------------------------------------------------------------
@@ -206,8 +206,8 @@ Limits (NOT from a top-view image): membrane thickness, pore depth/aspect, \
 barrier layer (need cross-section); composition (need EDX/XPS).
 ------------------------------------------------------------
 Ordering by horizontal third (|psi6| / hex%):
-  left   : 0.55 / 0 %
-  center : 0.95 / 100 %
+  left   : 0.98 / 0 %
+  center : 0.97 / 100 %
 ============================================================
 """
 
@@ -497,6 +497,30 @@ def test_voronoi_coordination_of_a_hexagon() -> None:
     ring = np.column_stack([np.cos(angles), np.sin(angles)])
     points = np.vstack([[0.0, 0.0], ring])
     assert pa.voronoi_coordination(points).tolist() == [6, -1, -1, -1, -1, -1, -1]
+
+
+def test_psi6_averages_skip_the_rim() -> None:
+    # A cross: only the centre has a closed cell. Its neighbours lie at 0, 90, 180 and 270
+    # degrees, so psi6 = (1 - 1 + 1 - 1) / 4 = 0. An arm sees the centre and two other arms at
+    # 180, 135 and 225 degrees: |1 + i - i| / 3 = 1/3. All five pores would average 4/15.
+    image = draw_disks([(60, 60, 6), (30, 60, 6), (90, 60, 6), (60, 30, 6), (60, 90, 6)], 120, 120)
+    labels, threshold = pa.segment(image, "dark", None)
+    options = pa.parse_options(["image.png", "--scale-px", "1", "--scale-nm", "4"])
+    _, summary = pa.summarise(labels, threshold, options)
+    assert np.count_nonzero(pa.closed_cells(summary.coordination)) == 1
+    assert summary.local_psi6.mean() == pytest.approx(4 / 15)
+    assert summary.ordering is not None
+    assert summary.ordering.local_psi6 == pytest.approx(0, abs=1e-12)
+    assert summary.ordering.global_psi6 == pytest.approx(0, abs=1e-12)
+    assert summary.ordering.hexagonal_percent == 0
+
+
+def test_perfect_patch_gives_one_for_every_closed_cell() -> None:
+    points = hex_points(9, 9)
+    local, _ = pa.psi6(points)
+    interior = [j * 9 + i for j in range(2, 7) for i in range(2, 7)]
+    assert pa.closed_cells(pa.voronoi_coordination(points))[interior].all()
+    np.testing.assert_allclose(local[interior], 1, atol=1e-9)
 
 
 def test_pair_correlation_needs_a_pair() -> None:

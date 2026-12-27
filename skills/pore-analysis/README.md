@@ -37,13 +37,13 @@ Exit code 0 means the numbers passed the trust check, 2 means they contradict ph
 - A region smaller than `--min-pore-px` (10 by default) or larger than `--max-pore-px` is dropped before anything is computed.
 - Porosity is the share of the remaining pore pixels in the analysed region. It includes pores cut by the region edge; the other pore statistics leave those pores out.
 - The interpore distance is the median distance from a pore centre to its nearest neighbour.
-- Ordering uses the Delaunay neighbours for psi6 and the number of sides of each closed Voronoi cell for coordination.
+- psi6 uses the Delaunay neighbours of a pore, coordination the number of sides of its Voronoi cell.
 
 ## Known limits
 
 - Pores that touch are measured as one pore: the script does not split them.
 - Pore density divides the pores that lie fully inside the region by the whole region area, so it reads low, and more so on a small field of view.
-- psi6 is averaged over every measured pore, the outer rim of the pattern included. On an uneven outline the triangulation joins rim pores to distant ones at other angles, which can pull local and global psi6 below 1 even on a perfect lattice.
+- Local psi6, global psi6 and the hexagonal percentage are averaged over the same pores: those whose Voronoi cell is closed. A pore near an uneven rim can have a closed cell and still a distant Delaunay neighbour, so the averages can stay slightly below 1 on a perfect lattice. The correlation length and `order_map.png` use every measured pore. Before version 1.1.0 psi6 was averaged over the rim as well, which made it read lower on ordered patterns; an old value has to be measured again.
 - g(r) is 1 for uncorrelated points, but it has no correction for the region edge. In a region H by W it reads low by the fraction 2r(H + W)/(πHW) - r²/(πHW). On a square region that is about 10 % at r equal to 8 % of the side, and it grows with r. Compare heights of g(r) only below that distance. A second bias has the opposite sign: pores cut by the edge are not among the centres, but their strip counts in the area, so at these short distances g(r) reads high: on random points with pores of 12 px by about 5 % in a region of 480 px and by 12 % in one of 200 px.
 - A peak of g(r) counts as a resolved shell when it exceeds 1 by three standard deviations of the pair count expected in its bin, and lies at least 0.4 interpore distances from a higher one. On a small image weak shells stay below that and are not counted, and random points still show a false shell now and then.
 - Before version 1.1.0 every g(r) value was half of what it is now. Double an old curve to compare it with a new one. Shell counts from earlier versions are not comparable.

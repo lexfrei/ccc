@@ -151,6 +151,7 @@ class PairCorrelation(NamedTuple):
 @dataclass(frozen=True)
 class Ordering:
     hexagonal_percent: float
+    local_psi6: float
     global_psi6: float
     correlation_nm: float | None
     searched_nm: float
@@ -421,6 +422,12 @@ def voronoi_coordination(points: FloatArray) -> IntArray:
     return sides
 
 
+def closed_cells(coordination: IntArray) -> BoolArray:
+    """The pores that ordering averages run over: those whose Voronoi cell is finite."""
+    closed: BoolArray = coordination > 0
+    return closed
+
+
 def pair_correlation(
     points: FloatArray, shape: tuple[float, float], rmax_px: float, nbins: int = 120
 ) -> PairCorrelation | None:
@@ -516,14 +523,15 @@ def summarise(labels: LabelArray, threshold: float, options: Options) -> tuple[l
 
     local_psi6, psi = psi6(centers)
     coordination = voronoi_coordination(centers)
-    inner = coordination > 0
+    closed = closed_cells(coordination)
     # psi6 and Voronoi return zeros and -1 for a degenerate point set.
     ordering = None
-    if np.any(psi) and inner.any():
+    if np.any(psi) and closed.any():
         xi_px = correlation_length(centers, psi, period_px)
         ordering = Ordering(
-            hexagonal_percent=100.0 * (coordination[inner] == 6).mean(),
-            global_psi6=abs(psi.mean()),
+            hexagonal_percent=100.0 * (coordination[closed] == 6).mean(),
+            local_psi6=local_psi6[closed].mean(),
+            global_psi6=abs(psi[closed].mean()),
             correlation_nm=None if xi_px is None else xi_px * nm_per_px,
             searched_nm=searched_distance(centers, period_px) * nm_per_px,
         )
@@ -602,7 +610,7 @@ def ordering_lines(summary: Summary) -> list[str]:
     )
     return [
         f"  hexagonal (6 nb): {ordering.hexagonal_percent:.0f} %",
-        f"  local |psi6|:     {summary.local_psi6.mean():.2f} (1=perfect hexagon)",
+        f"  local |psi6|:     {ordering.local_psi6:.2f} (1=perfect hexagon)",
         f"  global |<psi6>|:  {ordering.global_psi6:.2f}",
         f"  orient. corr. xi: {reach}",
     ]
@@ -619,15 +627,15 @@ def shell_lines(gr: PairCorrelation | None, nm_per_px: float) -> list[str]:
 def zone_lines(summary: Summary) -> list[str]:
     x = summary.centers_px[:, 0]
     width = summary.width_px
-    inner = summary.coordination > 0
+    closed = closed_cells(summary.coordination)
     lines = ["-" * 60, "Ordering by horizontal third (|psi6| / hex%):"]
     for name, start, end in (
         ("left", 0, width / 3),
         ("center", width / 3, 2 * width / 3),
         ("right", 2 * width / 3, width),
     ):
-        zone = (x >= start) & (x < end)
-        coordination = summary.coordination[zone & inner]
+        zone = (x >= start) & (x < end) & closed
+        coordination = summary.coordination[zone]
         if coordination.size:
             lines.append(
                 f"  {name:7s}: {summary.local_psi6[zone].mean():.2f} / "
@@ -669,7 +677,7 @@ def format_report(summary: Summary, options: Options, warnings: Sequence[str]) -
         "Lattice:",
         f"  interpore dist.:  {period:.0f} nm (CV {spacings.std() / spacings.mean() * 100:.0f} %)",
         f"  wall thickness:   {summary.wall_nm:.0f} nm",
-        "Ordering:",
+        "Ordering (hexagonal % and psi6 over pores with a closed Voronoi cell):",
         *ordering_lines(summary),
         *shell_lines(summary.pair_correlation, nm_per_px),
         rule,
