@@ -20,6 +20,7 @@ BLOCK_HEADER: Final[str] = (
     "BLOCKED: markdown content contains a paragraph that spans more than one line.\n"
     "CLAUDE.md rule: ONE continuous line per paragraph. The renderer wraps to viewer width.\n"
     "Reflow each multi-line paragraph onto a single line, then retry.\n"
+    "If the lines are meant to be a code block, fix the indentation of its fence instead.\n"
     "\n"
 )
 
@@ -775,6 +776,21 @@ def test_hunk_without_a_known_place_is_judged_on_its_own() -> None:
         {"old_string": "x", "new_string": new},
     )
     assert result == expected
+
+
+def test_fence_indented_too_far_under_a_line_of_text_is_blocked() -> None:
+    def fenced(text: str, columns: int) -> str:
+        return "\n".join([text, *(" " * columns + line for line in ("```", "a", "b", "```"))])
+
+    assert_judged(
+        {
+            "at the text of the item": (fenced("- Run:", 2), []),
+            "three columns past it": (fenced("- Run:", 5), []),
+            "four columns past it": (fenced("- Run:", 6), ["3-4: a | b"]),
+            "under a task": (fenced("- [ ] Run:", 6), ["3-4: a | b"]),
+            "under a paragraph": (fenced("Run:", 4), ["3-4: a | b"]),
+        }
+    )
 
 
 def test_every_text_is_judged_without_an_error() -> None:

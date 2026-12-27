@@ -34,6 +34,7 @@ Text that is blocked although its line breaks are intended:
 
 - hard breaks outside the first line of a list item
 - a line break inside a code span or an inline HTML comment. GitHub shows the break in a code span as a space, but the source is still wrapped, so a list item that breaks inside `` `git worktree list` `` is blocked on purpose
+- a fenced block of several lines whose fence is indented too far: four or more columns past the text of the list item or paragraph directly above it, such as a fence six columns deep under `- Run:` or `- [ ] Run:`. GitHub sees no fence there and shows the commands as one inline code span. Indent the fence to the column right after the bullet or number, two in this example; joining the lines is not the fix
 - lines under an opening `+++` that no second `+++` closes, even if a `---` follows
 - consecutive footnote definitions
 - lines inside an HTML element, or between a tag and the next blank line, that are not tags themselves

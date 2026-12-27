@@ -905,6 +905,9 @@ def main() -> int:
         "CLAUDE.md rule: ONE continuous line per paragraph. The renderer wraps to viewer width."
     )
     lines_out.append("Reflow each multi-line paragraph onto a single line, then retry.")
+    lines_out.append(
+        "If the lines are meant to be a code block, fix the indentation of its fence instead."
+    )
     lines_out.append("")
     lines_out.append(f"File: {call.file_path}")
     lines_out.append("Offending paragraphs (line ranges relative to the supplied content):")
