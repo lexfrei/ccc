@@ -27,10 +27,11 @@ import random
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from decimal import Decimal
+from fractions import Fraction
 from itertools import product
-from typing import Final, Literal, NamedTuple
+from typing import Final, Literal, NamedTuple, TypeVar
 
 FAIL_WORDS: Final = {"fail", "failed", "bad", "broken", "red", "no", "false", "0"}
 PASS_WORDS: Final = {"pass", "passed", "ok", "good", "green", "yes", "true", "1"}
@@ -213,7 +214,7 @@ def _num(value: float, tolerance: float = 0.0) -> str:
     huge or tiny values keep the exponent. A value below 0.1 gets four
     significant digits, and one within `tolerance` of zero is zero.
     """
-    if abs(value) <= tolerance:
+    if same(value, 0, tolerance):
         return "0"
     if 1e-4 <= abs(value) < 0.1:
         return f"{value:.4g}"
@@ -254,7 +255,8 @@ def censored_report(
     for delta, factor, means, p_value in effects:
         cells = ", ".join(f"{_cell(lv)}: {_num(value)}" for lv, value in means.items())
         lines.append(f"| {_cell(factor)} | {cells} | {_num(delta, tolerance)} | {p_value:.3f} |")
-    ranked = sorted(effects, reverse=True, key=lambda effect: (effect.delta, effect.factor))
+    by_name = sorted(effects, reverse=True, key=lambda effect: effect.factor)
+    ranked = descending(by_name, lambda effect: effect.delta, tolerance)
     lines.append("")
     lines.append(
         "Ranked by how strongly a level predicts failure: "
@@ -307,7 +309,7 @@ def signal_to_noise(values: Sequence[float], goal: str) -> float:
         var = sum((v - mean) ** 2 for v in values) / (n - 1)
         if var == 0 or max(values) == min(values):
             raise ValueError("target S/N is undefined for zero variance in a run")
-        if mean * mean == 0 or abs(mean) <= rounding(values):
+        if mean * mean == 0 or same(mean, 0, rounding(values)):
             raise ValueError("target S/N is undefined for a run whose mean is zero")
         return 10 * math.log10(mean * mean / var)
     raise ValueError(f"unknown goal: {goal}")
@@ -324,6 +326,8 @@ def level_means(rows: Sequence[Row], factor: str, scores: Sequence[float]) -> di
     return {lv: sum(per_level[lv]) / len(per_level[lv]) for lv in keys}
 
 
+T = TypeVar("T")
+
 PERMUTATIONS: Final = 2000
 
 
@@ -331,33 +335,62 @@ def spread(means: Mapping[str, float]) -> float:
     return max(means.values()) - min(means.values())
 
 
-# Adding n numbers in any order errs by at most (n - 1) * 2**-53 of the sum of
-# their magnitudes (Higham, "Accuracy and Stability of Numerical Algorithms",
-# section 4.2), so a mean errs by about n * 1.1e-16 of the largest one. This
-# leaves room for thousands of runs and stays far below what a sheet can record.
-RELATIVE_ROUNDING: Final = 1e-12
+# Adding n numbers and dividing errs by at most n / 2 * epsilon of the largest one
+# (Higham, "Accuracy and Stability of Numerical Algorithms", section 4.2). Comparing
+# two deltas takes four such means, 2 n epsilon. A predicted mean takes two for each
+# factor and one more, at most 23 for the 11 columns of an L12, 11.5 n epsilon.
+ROUNDING: Final = 16 * sys.float_info.epsilon
 
 
-def rounding(scores: Sequence[float]) -> float:
-    """The difference between two means of these scores that rounding alone can make."""
-    return RELATIVE_ROUNDING * max(abs(score) for score in scores)
+def rounding(values: Sequence[float]) -> float:
+    """How far rounding alone can move what is computed from the means of these values."""
+    return ROUNDING * len(values) * max(abs(value) for value in values)
 
 
-def decibel_rounding(values: Sequence[float], goal: str) -> float:
-    """How far rounding alone can move the S/N ratio of these repeats.
+def same(left: float, right: float, tolerance: float) -> bool:
+    """Whether rounding alone can account for the difference."""
+    return abs(left - right) <= tolerance
+
+
+def exceeds(left: float, right: float, tolerance: float) -> bool:
+    """Whether `left` is larger by more than rounding can account for."""
+    return left - right > tolerance
+
+
+def descending(items: Sequence[T], size: Callable[[T], float], tolerance: float) -> list[T]:
+    """Largest first; items that only rounding tells apart keep their order."""
+    order = sorted(range(len(items)), key=lambda i: size(items[i]), reverse=True)
+    tied: list[list[int]] = []
+    top = 0.0
+    for i in order:
+        if not tied or exceeds(top, size(items[i]), tolerance):
+            top = size(items[i])
+            tied.append([])
+        tied[-1].append(i)
+    return [items[i] for group in tied for i in sorted(group)]
+
+
+# signal_to_noise refuses outcomes outside 1e-150 .. 1e150, so 20 * log10 of one
+# stays within this. A change of unit moves every ratio by the same amount: a
+# margin that followed the ratios themselves would depend on the unit.
+DECIBEL_RANGE: Final = 3000.0
+
+
+def decibel_rounding(per_run: Sequence[Sequence[float]], goal: str) -> float:
+    """How far rounding alone can move what is computed from the S/N ratios of these runs.
 
     An error e relative to x moves 10 * log10(x) by 10 / ln(10) * e. The target
     ratio subtracts, so its error grows as the mean or the deviation gets small
     beside the repeats.
     """
-    error = RELATIVE_ROUNDING
+    error = 0.0
     if goal == "target":
-        n = len(values)
-        mean = sum(values) / n
-        deviation = math.sqrt(sum((v - mean) ** 2 for v in values) / (n - 1))
-        size = max(abs(v) for v in values)
-        error += 4 * n * sys.float_info.epsilon * (size / abs(mean) + size / deviation)
-    return 10 / math.log(10) * error
+        for values in per_run:
+            mean = sum(values) / len(values)
+            deviation = math.sqrt(sum((v - mean) ** 2 for v in values) / (len(values) - 1))
+            error = max(error, rounding(values) * (1 / abs(mean) + 1 / deviation))
+    count = sum(len(values) for values in per_run)
+    return ROUNDING * count * DECIBEL_RANGE + 10 / math.log(10) * error
 
 
 def permutation_p(
@@ -374,11 +407,10 @@ def permutation_p(
     observed = spread(level_means(rows, factor, scores))
     rnd = random.Random(seed)
     pool = list(scores)
-    threshold = observed - tolerance
     hits = 0
     for _ in range(PERMUTATIONS):
         rnd.shuffle(pool)
-        if spread(level_means(rows, factor, pool)) >= threshold:
+        if not exceeds(observed, spread(level_means(rows, factor, pool)), tolerance):
             hits += 1
     return (hits + 1) / (PERMUTATIONS + 1)
 
@@ -448,7 +480,7 @@ def measure_effects(
     return effects
 
 
-def false_split_odds(rows: Sequence[Row], factors: Sequence[str], fired: int) -> float | None:
+def false_split_odds(rows: Sequence[Row], factors: Sequence[str], fired: int) -> Fraction | None:
     """Expected number of innocent factors showing a clean split by chance.
 
     With k failures spread at random over N balanced runs, one factor level
@@ -459,7 +491,7 @@ def false_split_odds(rows: Sequence[Row], factors: Sequence[str], fired: int) ->
     n = len(rows)
     if not 0 < fired < n:
         return None
-    expected = 0.0
+    expected = Fraction()
     for factor in factors:
         counts: defaultdict[str, int] = defaultdict(int)
         for row in rows:
@@ -468,7 +500,7 @@ def false_split_odds(rows: Sequence[Row], factors: Sequence[str], fired: int) ->
         if len(sizes) < 2:
             continue
         expected += sum(
-            math.comb(size, fired) / math.comb(n, fired) for size in sizes if size >= fired
+            Fraction(math.comb(size, fired), math.comb(n, fired)) for size in sizes if size >= fired
         )
     return expected
 
@@ -484,8 +516,8 @@ NEXT_CONFIRMATION: Final = (
 )
 
 
-def best_level(means: Mapping[str, float]) -> str:
-    return max(means, key=lambda level: means[level])
+def best_level(means: Mapping[str, float], tolerance: float) -> str:
+    return descending(list(means), lambda level: means[level], tolerance)[0]
 
 
 def assignment(factors: Iterable[str], levels: Mapping[str, str]) -> str:
@@ -498,6 +530,7 @@ def steer_to_target(
     ranked: Sequence[Effect],
     per_run: Sequence[Sequence[float]],
     target: float,
+    sn_tolerance: float,
 ) -> list[str]:
     """The two-step answer for a nominal-the-best goal.
 
@@ -511,9 +544,10 @@ def steer_to_target(
     run_means = [sum(v) / len(v) for v in per_run]
     grand = sum(run_means) / len(run_means)
     mean_effects = {f: level_means(rows, f, run_means) for f in factors}
-    best_sn = {effect.factor: best_level(effect.means) for effect in ranked}
+    best_sn = {effect.factor: best_level(effect.means, sn_tolerance) for effect in ranked}
+    tolerance = rounding([target, *(value for values in per_run for value in values)])
     flat, notes = flat_factors(rows, ranked)
-    flat.sort(key=lambda f: spread(mean_effects[f]), reverse=True)
+    flat = descending(flat, lambda f: spread(mean_effects[f]), tolerance)
 
     # Search the flat knobs exhaustively; an array holds few enough of them
     # that this is a handful of combinations, and the cap keeps a hand-written
@@ -532,9 +566,9 @@ def steer_to_target(
         return Prediction(abs(mean - target), mean, trial)
 
     combinations = product(*(list(mean_effects[f]) for f in steering))
-    miss, predicted, choice = min(map(predict, combinations), key=lambda best: best.miss)
+    predictions = [predict(levels) for levels in combinations]
+    miss, predicted, choice = descending(predictions, lambda best: -best.miss, tolerance)[0]
     stable = [f for f in factors if f not in steering]
-    tolerance = rounding([target, *(value for values in per_run for value in values)])
     lines = [
         f"Two-step answer for target={_num(target)} — stability first, mean second: "
         "a knob that steers the mean and moves S/N as well bakes the noise in.\n",
@@ -562,7 +596,7 @@ def steer_to_target(
             "knob that moves the mean without moving the variance."
         )
     low, high = min(run_means), max(run_means)
-    if not low <= target <= high:
+    if exceeds(low, target, tolerance) or exceeds(target, high, tolerance):
         lines.append(
             f"The target is outside the range this array measured "
             f"({_num(low)}..{_num(high)}), so the prediction extrapolates the "
@@ -685,7 +719,7 @@ def split_report(
     if odds is not None and lines:
         lines.append(
             f"With {fired} failures over {len(rows)} runs and {len(factors)} "
-            f"factors, chance alone produces about {odds:.2f} clean splits. "
+            f"factors, chance alone produces about {float(odds):.2f} clean splits. "
             + (
                 "That is comparable to what you are seeing — treat the split "
                 "as a lead, not a verdict, and let the confirmation runs decide."
@@ -714,7 +748,8 @@ def covariate_report(
         + ", ".join(f"{k}={_num(v)}" for k, v in means.items())
         + f" (spread {_num(spread(means), tolerance)})."
     ]
-    if spread(means) > tolerance and spread(means) >= biggest * 0.5:
+    moved = spread(means)
+    if exceeds(moved, 0, tolerance) and not exceeds(biggest * 0.5, moved, tolerance):
         lines.append(
             "  It tracks the outcome about as strongly as the ranked factors "
             "do — a hole in the balance the array guarantees only for assigned "
@@ -724,8 +759,8 @@ def covariate_report(
     return lines
 
 
-def optimum_report(rows: Sequence[Row], ranked: Sequence[Effect]) -> list[str]:
-    optimum = {effect.factor: best_level(effect.means) for effect in ranked}
+def optimum_report(rows: Sequence[Row], ranked: Sequence[Effect], tolerance: float) -> list[str]:
+    optimum = {effect.factor: best_level(effect.means, tolerance) for effect in ranked}
     lines = [
         "Predicted optimum: "
         + assignment(optimum, optimum)
@@ -788,12 +823,11 @@ def analyze(
             scores = [sum(values) / len(values) for values in per_run]
         lines.append(noise_summary(per_run, goal))
 
-    tolerance = rounding(scores) + max(
-        decibel_rounding(values, goal) if goal else rounding(values) for values in per_run
-    )
+    repeats = [value for values in per_run for value in values]
+    tolerance = decibel_rounding(per_run, goal) if goal else rounding(repeats)
     effects = measure_effects(rows, factors, scores, tolerance)
     lines.extend(effects_table(effects, unit, tolerance))
-    ranked = sorted(effects, reverse=True, key=lambda effect: effect.delta)
+    ranked = descending(effects, lambda effect: effect.delta, tolerance)
     lines.append("Ranked by effect size: " + ", ".join(e.factor for e in ranked) + ".\n")
 
     if binary:
@@ -806,10 +840,10 @@ def analyze(
         lines.append("")
 
     if goal == "target" and target is not None:
-        lines.extend(steer_to_target(rows, factors, ranked, per_run, target))
+        lines.extend(steer_to_target(rows, factors, ranked, per_run, target, tolerance))
         lines.append(NEXT_CONFIRMATION)
     elif goal:
-        lines.extend(optimum_report(rows, ranked))
+        lines.extend(optimum_report(rows, ranked, tolerance))
         lines.append(NEXT_CONFIRMATION)
     else:
         lines.append(

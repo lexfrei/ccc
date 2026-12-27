@@ -209,6 +209,8 @@ For each factor, average the outcome over all runs at each level — the array's
 
 With repeats, establish the noise floor before ranking: the typical spread between repeats of the same row. A Δ of level means below that spread separates nothing — the factor stays unranked until more repeats say otherwise.
 
+The arithmetic has a floor of its own: level means and deltas closer than about 4e-15 × the number of recorded measurements × the largest outcome count as equal. For 18 runs with three repeats that is 2e-13 of the outcome, so a difference in the 13th significant digit can be lost. With `--goal` the limit is about 350 times coarser, and coarser still for a target whose repeats differ by less than about a ten-thousandth of their mean. Without `--goal`, subtract a large common part before recording; under `--goal` do not, because a shift changes the S/N ratio.
+
 Rank factors by Δ. Reading the verdict:
 
 - **Clean split** (one level holds all failures, the other none) → prime suspect, but score it before believing it. With few failures spread over few runs, clean splits happen by luck: two failures in an L4 always split some factor cleanly, and 11 factors on an L12 with three failures produce about two innocent clean splits per array. `analyze.py` prints that expectation next to a permutation p per factor — use them to rank suspects, never to convict one.

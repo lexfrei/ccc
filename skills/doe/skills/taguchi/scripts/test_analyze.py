@@ -5,7 +5,11 @@ from __future__ import annotations
 import locale
 import math
 import os
+import random
+import re
 import tempfile
+from collections.abc import Sequence
+from fractions import Fraction
 from itertools import permutations, product
 from typing import Final
 from unittest import mock
@@ -14,6 +18,7 @@ from analyze import (
     Row,
     analyze,
     classify,
+    descending,
     false_split_odds,
     level_means,
     permutation_p,
@@ -563,6 +568,14 @@ def test_a_covariate_is_not_accused_of_a_rounding_error() -> None:
     assert "hole in the balance" not in report
 
 
+def test_half_of_the_largest_delta_accuses_a_covariate_in_any_unit() -> None:
+    # By hand: a is 0.45 against 0.25, a delta of 0.2; cov_t is 0.4 against 0.3, half of it.
+    for outcomes in (("0.5", "0.4", "0.3", "0.2"), ("5", "4", "3", "2")):
+        rows = [{"a": "1122"[i], "cov_t": "1212"[i], "y": y} for i, y in enumerate(outcomes)]
+        report = analyze(rows, ["a"], ["y"], ["cov_t"], None, None)
+        assert "hole in the balance" in report, outcomes
+
+
 def test_a_covariate_without_any_effect_is_not_accused() -> None:
     rows = [{**row, "cov_t": "xyyx"[i]} for i, row in enumerate(rows_with(["pass"] * 4))]
     report = analyze(rows, FACTORS, ["result"], ["cov_t"], None, None)
@@ -776,6 +789,126 @@ def test_a_predicted_mean_that_cancels_prints_as_zero() -> None:
     text = "a,b,c,y1,y2\n1,1,1,0.1,0.3\n1,2,2,-0.3,-0.1\n2,1,2,-0.1,0.3\n2,2,1,0.0,0.2\n"
     out = report_on(text, "--goal", "target=0", "--outcome", "y1", "--outcome", "y2").out
     assert "a=1, b=2, c=1 — predicted mean 0 against a target of 0 (miss 0)" in out
+
+
+def test_a_target_on_the_edge_of_the_range_is_inside_it() -> None:
+    # By hand 0.6 / 3 = 0.2 for both levels, the target itself; in binary one is a digit off.
+    text = "k,y1,y2,y3\na,0.1,0.2,0.3\nb,0.1,0.25,0.25\na,0.1,0.2,0.3\nb,0.1,0.25,0.25\n"
+    columns = ["--outcome", "y1", "--outcome", "y2", "--outcome", "y3"]
+    assert "outside the range" not in report_on(text, "--goal", "target=0.2", *columns).out
+    assert "outside the range" in report_on(text, "--goal", "target=0.19", *columns).out
+
+
+def test_a_level_that_ties_is_picked_alike_in_every_unit() -> None:
+    # By hand: the ratios at a level average -10 log10 of the product of its outcomes.
+    # b=1 has 2 * 6 = 12 and b=2 has 3 * 4 = 12, so they tie and the first is named.
+    for outcomes in (("2", "3", "6", "4"), ("0.2", "0.3", "0.6", "0.4")):
+        rows = [{"a": "1122"[i], "b": "1212"[i], "y": y} for i, y in enumerate(outcomes)]
+        assert "Predicted optimum: a=1, b=1." in analyze(
+            rows, ["a", "b"], ["y"], [], "minimize", None
+        )
+
+
+def test_factors_that_tie_are_ranked_alike_in_every_unit() -> None:
+    # Mean^2 / variance by hand: 4.5, 25/18, 12.5, 4.5. The products over a level are
+    # 6.25 and 56.25 for a, 56.25 and 6.25 for b: the same delta, 10 log10(9) / 2.
+    sheet = (("1", "2"), ("1", "4"), ("6", "4"), ("3", "6"))
+    for prefix in ("", "0."):
+        rows = [
+            {"a": "1122"[i], "b": "1212"[i], "y1": prefix + y1, "y2": prefix + y2}
+            for i, (y1, y2) in enumerate(sheet)
+        ]
+        report = analyze(rows, ["a", "b"], ["y1", "y2"], [], "target", 1.0)
+        assert "Ranked by effect size: a, b." in report
+
+
+def test_equal_sizes_keep_their_order_despite_rounding() -> None:
+    # 0.3 - 0.2 = 0.1 by hand; the floats differ in the last digit.
+    rates = {"a": 0.1, "b": 0.3 - 0.2, "c": 1.0}
+    assert len(set(rates.values())) == 3
+    for names in (["a", "b", "c"], ["b", "a", "c"]):
+        ordered = descending(names, lambda name: rates[name], 1e-12)
+        assert ordered == ["c", *names[:2]]
+
+
+VERDICTS: Final = re.compile(
+    r"^\| f\d \|.*\| ([01]\.\d{3}) \|$|(Ranked by effect size: .*|Predicted optimum: [^—.]*"
+    r"|[12]\. (?:Stability|Steering): [^—]*|noise for [^:]*|convenience: .*"
+    r"|outside the range|hole in the balance)",
+    re.MULTILINE,
+)
+
+
+def test_the_unit_and_the_order_of_repeats_do_not_change_the_verdicts() -> None:
+    """Small outcomes on purpose: they tie often, and a tie is where rounding decides."""
+    dice = random.Random(7)
+    for _ in range(60):
+        table = TABLES[dice.choice(["L4", "L8", "L9"])]
+        goal = dice.choice([None, "minimize", "maximize", "target"])
+        exact = [[Fraction(value) for value in dice.sample(range(1, 9), 2)] for _ in table]
+        target = sum(exact[0], Fraction()) / 2
+        tracking = dice.randrange(3)
+
+        def verdicts(
+            runs: list[list[Fraction]],
+            target: Fraction,
+            table: Sequence[Sequence[int]] = table,
+            goal: str | None = goal,
+            tracking: int = tracking,
+        ) -> list[tuple[str, str]]:
+            rows = [
+                {f"f{i}": str(level) for i, level in enumerate(levels[:3])}
+                | {f"y{i}": repr(float(value)) for i, value in enumerate(runs[run])}
+                | {"cov_t": str(levels[tracking])}
+                for run, levels in enumerate(table)
+            ]
+            factors = ["f0", "f1", "f2"]
+            report = analyze(rows, factors, ["y0", "y1"], ["cov_t"], goal, float(target))
+            return VERDICTS.findall(report)
+
+        with mock.patch("analyze.PERMUTATIONS", 40):
+            expected = verdicts(exact, target)
+            assert len(expected) > 3
+            assert verdicts([run[::-1] for run in exact], target) == expected
+            for unit in (Fraction(3), Fraction(1, 10), Fraction(1, 3), Fraction(10**6)):
+                scaled = [[value * unit for value in run] for run in exact]
+                assert verdicts(scaled, target * unit) == expected, (unit, exact, goal)
+            if goal is None:
+                shifted = [[value + Fraction(1, 3) for value in run] for run in exact]
+                assert verdicts(shifted, target) == expected, (exact, goal)
+
+
+def test_ordering_measures_every_item_a_fixed_number_of_times() -> None:
+    # The settings to choose from can be thousands, all with a different miss.
+    measured = []
+
+    def size(item: int) -> float:
+        measured.append(item)
+        return float(item)
+
+    assert descending(range(4096), size, 0.5)[0] == 4095
+    assert len(measured) <= 3 * 4096
+
+
+def test_outcomes_whose_sum_overflows_are_still_reported() -> None:
+    # 1.5e308 + 1.5e308 is infinite in floats, so the delta is not a number.
+    rows = [{"k": "1122"[i], "y": "1.5e308"} for i in range(4)]
+    assert "Ranked by effect size: k." in analyze(rows, ["k"], ["y"], [], None, None)
+
+
+def test_deltas_beyond_the_digits_of_the_outcome_count_as_equal() -> None:
+    # By hand: (5.5 + 6.5 + 2.5) / 3 - (1.5 + 3 + 5.5 + 7.5) / 4 = 11/24. Of the 35 ways to
+    # pick three runs 30 reach that delta and one more has 10/24. On top of 1.01e12 the
+    # margin of 14 repeats is 0.050, more than the 1/24 between them, so that one ties.
+    repeats = ((5, 6), (9, 4), (1, 4), (1, 2), (5, 1), (6, 5), (7, 8))
+    for common, reached in ((0, 30), (1_010_000_000_900, 31)):
+        rows = [
+            {"k": "1112222"[i], "y1": str(common + y1), "y2": str(common + y2)}
+            for i, (y1, y2) in enumerate(repeats)
+        ]
+        report = analyze(rows, ["k"], ["y1", "y2"], [], None, None)
+        line = next(x for x in report.splitlines() if x.startswith("| k |"))
+        assert abs(float(line.split("|")[-2]) - reached / 35) < 0.012, line
 
 
 def test_repeats_are_shown_as_recorded() -> None:
