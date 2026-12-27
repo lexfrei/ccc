@@ -1,0 +1,66 @@
+# pore-analysis
+
+Measure porosity, pore size and shape, interpore distance and lattice ordering from one top-view SEM image of a porous film such as anodic aluminium oxide. The plugin ships one skill of the same name. Claude looks at the image and decides what a fixed detector cannot: the scale bar, the crop, the pore contrast. A Python script does the arithmetic with those decisions passed in as options.
+
+## Installation
+
+```bash
+/plugin marketplace add lexfrei/ccc
+/plugin install pore-analysis@claude-code-companions
+```
+
+The script needs Python with the packages in `skills/pore-analysis/scripts/requirements.txt`. matplotlib is optional: without it the report and the CSV are still written, and all four figures are skipped, `overlay.png` included.
+
+## The skill
+
+Invoke with `/pore-analysis:pore-analysis <image-path>`, or give Claude a top-view micrograph and ask for porosity, pore size or ordering. [SKILL.md](skills/pore-analysis/SKILL.md) holds the workflow: read the image, measure the scale bar, run the script, honour the trust check, look at the overlay, report.
+
+The script also runs on its own. From the plugin directory:
+
+```bash
+python3 skills/pore-analysis/scripts/pore_analysis.py image.png --scale-px 68.5 --scale-nm 200 --bottom 71 --pore-polarity dark --outdir out
+```
+
+| File | Content |
+| --- | --- |
+| `pore_report.txt` | The report, also printed to stdout |
+| `pores.csv` | One row per measured pore: equivalent-circle diameter, ellipse axes, eccentricity, area |
+| `histograms.png` | Diameters, nearest-neighbour distances, g(r) |
+| `overlay.png` | Segmented regions coloured over the image |
+| `defect_map.png`, `order_map.png` | Voronoi coordination and local \|psi6\|; written only when ordering is available |
+
+Exit code 0 means the numbers passed the trust check, 2 means they contradict physics or each other, 1 means there is nothing to report; an unreadable image or a crash on unusable options also ends with 1, with a traceback. A malformed command line also exits with 2, because that is what argparse does; it prints a usage line and no report.
+
+## How it measures
+
+- Pixels on the pore side of the threshold (Otsu unless `--threshold` is given) form the pores. Holes inside a pore are filled, and pixels that touch by a side or a corner belong to one pore.
+- A region smaller than `--min-pore-px` (10 by default) or larger than `--max-pore-px` is dropped before anything is computed.
+- Porosity is the share of the remaining pore pixels in the analysed region. It includes pores cut by the region edge; the other pore statistics leave those pores out.
+- The interpore distance is the median distance from a pore centre to its nearest neighbour.
+- Ordering uses the Delaunay neighbours for psi6 and the number of sides of each closed Voronoi cell for coordination.
+
+## Known limits
+
+- Pores that touch are measured as one pore: the script does not split them.
+- Pore density divides the pores that lie fully inside the region by the whole region area, so it reads low, and more so on a small field of view.
+- psi6 is averaged over every measured pore, the outer rim of the pattern included. On an uneven outline the triangulation joins rim pores to distant ones at other angles, which can pull local and global psi6 below 1 even on a perfect lattice.
+- g(r) counts each pair once against a normalisation meant for counting it twice, and has no correction for the region edge. On random points it levels off near 0.5, not 1. A peak counts as a resolved shell above 1.1 on that scale.
+- The correlation length is looked up within 7.5 interpore distances, although "beyond window" is printed with 8. On a smaller region that line means only that no drop was seen among the pairs that exist.
+- `overlay.png` colours every segmented region, including those later rejected by `--min-pore-px`, `--max-pore-px` or for touching the edge.
+- Files are written into `--outdir` over whatever has the same name there, the input image included. A run that stops with exit code 1 leaves files of an earlier run in place.
+- Negative crop margins, a zero or negative `--kp`, a non-finite `--scale-px`, and a zero, negative or non-finite `--scale-nm` are not refused.
+- Greyscale images with an alpha channel and multi-page files are not supported. The alpha channel of a colour image is ignored.
+
+## Development
+
+The tests and the checks run through [uv](https://docs.astral.sh/uv/), from the plugin directory. The tests draw their own images and need no network. The checks pass pytest separately because `requirements.txt` lists only what the script needs.
+
+```bash
+uvx --with-requirements skills/pore-analysis/scripts/requirements.txt pytest skills/pore-analysis/scripts
+uvx --with-requirements skills/pore-analysis/scripts/requirements.txt --with pytest python skills/pore-analysis/scripts/test_pore_analysis.py
+uvx --with-requirements skills/pore-analysis/scripts/requirements.txt --with pytest mypy --strict skills/pore-analysis/scripts/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN skills
+uvx ruff format --isolated --line-length 100 --check skills
+```
+
+The versions in `requirements.txt` are not pinned. The suite passes on Python 3.8, 3.9, 3.10 and 3.13 with the newest packages each of them can install.
