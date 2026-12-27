@@ -56,7 +56,6 @@ def make_image(
     return w, h
 
 
-# --- ordering: hexagonal lattice scores near 1 ----------------------------- #
 def test_psi6_hexagonal_is_ordered() -> None:
     pts = hex_points()
     local6, _ = pa.psi6(pts)
@@ -66,7 +65,6 @@ def test_psi6_hexagonal_is_ordered() -> None:
     assert local6[interior].mean() > 0.9
 
 
-# --- QhullError hardening: degenerate sets must not crash ------------------ #
 def test_psi6_collinear_does_not_crash() -> None:
     pts = np.array([[0, 0], [1, 0], [2, 0], [3, 0], [4, 0]], dtype=float)
     local6, psi = pa.psi6(pts)  # would raise QhullError before the fix
@@ -87,7 +85,6 @@ def test_geometry_few_points() -> None:
     assert np.all(pa.voronoi_coordination(pts) == -1)
 
 
-# --- g(r) is a real radial distribution, distinct from g6 ------------------ #
 def test_pair_correlation_first_peak_at_lattice_constant() -> None:
     a = 20.0
     pts = hex_points(a=a)
@@ -116,7 +113,6 @@ def test_correlation_length_guards_degenerate() -> None:
     assert pa.correlation_length(pts, np.zeros(3, complex), 1.0) is None
 
 
-# --- end-to-end: clean image, exit 0, no tilt claim on round pores --------- #
 def run_main(image: Path, out: Path, *options: str, scale_px: str = "50") -> int:
     return pa.main(
         [str(image), "--scale-px", scale_px, "--scale-nm", "200", "--outdir", str(out), *options]
@@ -153,7 +149,6 @@ def test_gr_reported_in_output(tmp_path: Path) -> None:
     assert "g(r) shells:" in (out / "pore_report.txt").read_text(encoding="utf-8")
 
 
-# --- one small image, measured end to end ---------------------------------- #
 DISKS: tuple[tuple[int, int, int], ...] = (
     (22, 20, 7),
     (20, 58, 8),
@@ -354,7 +349,6 @@ def test_missing_matplotlib_keeps_the_numbers_and_the_overlay(
     ]
 
 
-# --- refusals: exit 1 with one line on stderr ------------------------------ #
 @pytest.mark.parametrize(
     ("disks", "options", "message"),
     [
@@ -452,7 +446,6 @@ def test_a_url_can_be_measured_twice(small_image: Path, tmp_path: Path) -> None:
         assert pa.main([*arguments, "--outdir", str(tmp_path)]) == 0
 
 
-# --- image input ----------------------------------------------------------- #
 def test_colour_and_alpha_are_reduced_to_gray(tmp_path: Path) -> None:
     gray = pa.to_ubyte(draw_disks(DISKS))
     opaque = np.full_like(gray, 255)
@@ -524,7 +517,6 @@ def test_crop_region_margins() -> None:
     np.testing.assert_array_equal(pa.crop_region(pixels, top=1, bottom=2, left=1, right=3), [[6.0]])
 
 
-# --- segmentation ---------------------------------------------------------- #
 def test_polarity_and_manual_threshold() -> None:
     dark = draw_disks(DISKS)
     dark_labels, otsu = pa.segment(dark, "dark", None)
@@ -573,7 +565,6 @@ def test_area_limits_are_inclusive(small_image: Path) -> None:
     assert [options.accepts_area(area) for area in (9, 10, 20, 21)] == [False, True, True, False]
 
 
-# --- ordering metrics ------------------------------------------------------ #
 def test_voronoi_coordination_of_a_hexagon() -> None:
     angles = np.radians([0, 60, 120, 180, 240, 300])
     ring = np.column_stack([np.cos(angles), np.sin(angles)])
@@ -800,7 +791,6 @@ def test_output_can_go_to_a_plain_text_buffer(
     assert buffer.getvalue().startswith(REPORT[:60])
 
 
-# --- the file as a program, and on an old SciPy ---------------------------- #
 def test_runs_as_a_program(small_image: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", [SCRIPT, str(small_image), "--scale-px=0", "--scale-nm=1"])
     with pytest.raises(SystemExit) as stopped:
