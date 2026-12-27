@@ -176,8 +176,8 @@ Field of view:      0.54 x 0.46 um  (analysed region)
 Segmentation:       dark pores, threshold 0.052
 ------------------------------------------------------------
 Porosity:           10.6 %
-Pore count:         9 (edge pores excluded)
-Pore density:       36.2 pores/um^2
+Pore count:         9 (pores cut by any edge excluded; same set as pores.csv)
+Pore density:       40.3 pores/um^2 (10 pores: cut by top/left edge included, bottom/right excluded)
 ------------------------------------------------------------
 Pore diameter (equivalent circle):
   mean +/- sd:      59.3 +/- 8.6 nm
@@ -268,6 +268,27 @@ def test_figures_are_written(small_image: Path, tmp_path: Path) -> None:
         "order_map.png",
     }
     assert pa.read_image(str(out / "overlay.png")).shape == (115, 135, 3)
+
+
+@pytest.mark.parametrize(
+    ("shift", "whole"), [(0, 81), (3, 81), (6, 100), (10, 100), (13, 100), (19, 81)]
+)
+def test_density_of_a_lattice_is_exact(shift: int, whole: int) -> None:
+    # A square lattice with a period of 20 px has one pore per 400 px, so a 200 x 200 region
+    # holds 100. The shifts 14 to 16 are left out: at 14 a pore ends in the last row, at 15 and 16
+    # a cut one shows less than the 10 px size limit.
+    # At 4 nm/px the density is 100 / 0.8^2 = 156.25 per um^2.
+    centers = [
+        (row, column, 6)
+        for row in range(shift - 20, 240, 20)
+        for column in range(shift - 20, 240, 20)
+    ]
+    labels, threshold = pa.segment(draw_disks(centers, 200, 200), "dark", None)
+    options = pa.parse_options(["image.png", "--scale-px", "50", "--scale-nm", "200"])
+    pores, summary = pa.summarise(labels, threshold, options)
+    assert summary.framed_pores == 100
+    assert summary.pores_per_um2 == pytest.approx(156.25)
+    assert len(pores) == whole
 
 
 def test_two_pores_have_no_ordering_and_no_maps(tmp_path: Path) -> None:

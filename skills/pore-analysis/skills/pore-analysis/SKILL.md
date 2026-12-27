@@ -73,6 +73,8 @@ The core returns exit code **2** when results contradict physics or themselves (
 
 Read `overlay.png`: every pore should be coloured and nothing spurious (panel text, debris, merged blobs) should be. If pores are missed or junk is caught, adjust polarity / threshold / crop / `--min-pore-px` and re-run. Only after the overlay looks right, quote absolute sizes.
 
+The pore count and the pore density follow different rules: the count (and `pores.csv`) leaves out every pore cut by an edge, while the density uses an unbiased counting frame that keeps those cut by the top or left edge. Quote the printed density; do not divide the count by the area.
+
 Report from `pore_report.txt`. Separate what the image gives (porosity, diameter, shape, period, ordering, inferred voltage) from what it cannot. If the user expects a different size convention (equivalent-circle diameter vs ellipse major axis vs max feret), say which one you quoted and offer the others — they can differ by tens of percent for elliptical pores.
 
 ## Outputs

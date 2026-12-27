@@ -164,6 +164,7 @@ class Summary:
     nm_per_px: float
     threshold: float
     porosity_percent: float
+    framed_pores: int
     pores_per_um2: float
     diameters_nm: FloatArray
     major_nm: FloatArray
@@ -358,6 +359,18 @@ def measure_pores(
     return pores
 
 
+def counting_frame(regions: Sequence[Region], height: int, width: int) -> int:
+    """Number of pores that belong to the region by the unbiased counting frame.
+
+    Gundersen's rule (J. Microsc. 111, 1977): a pore cut by the top or left edge
+    counts, one that reaches the bottom or right edge does not. Of the frames
+    that tile a surface each pore then belongs to one. A pore that ends exactly in
+    the last row looks cut and is left out, so in H x W pixels count / area is low
+    by about 1/H + 1/W, plus the cut pores whose visible part is below the size limit.
+    """
+    return sum(region.bbox[2] < height and region.bbox[3] < width for region in regions)
+
+
 def neighbour_distances(points: FloatArray) -> FloatArray:
     """Distance from each point to its nearest neighbour; needs at least two points."""
     distances: FloatArray = cKDTree(points).query(points, k=2)[0]
@@ -510,8 +523,8 @@ def summarise(labels: LabelArray, threshold: float, options: Options) -> tuple[l
 
     area_um2 = (height * width) * (nm_per_px / 1000) ** 2
     pore_pixels = np.isin(labels, [region.label for region in accepted]).sum()
-    n = len(pores)
-    if n < 2:
+    framed = counting_frame(accepted, height, width)
+    if len(pores) < 2:
         raise AnalysisError("Too few pores for lattice statistics (need >= 2).")
 
     diameters = np.array([pore.diameter_nm for pore in pores])
@@ -542,7 +555,8 @@ def summarise(labels: LabelArray, threshold: float, options: Options) -> tuple[l
         nm_per_px=nm_per_px,
         threshold=threshold,
         porosity_percent=100.0 * pore_pixels / labels.size,
-        pores_per_um2=n / area_um2,
+        framed_pores=framed,
+        pores_per_um2=framed / area_um2,
         diameters_nm=diameters,
         major_nm=np.array([pore.major_nm for pore in pores]),
         minor_nm=np.array([pore.minor_nm for pore in pores]),
@@ -662,8 +676,10 @@ def format_report(summary: Summary, options: Options, warnings: Sequence[str]) -
         f"Segmentation:       {options.polarity} pores, threshold {summary.threshold:.3f}",
         rule,
         f"Porosity:           {summary.porosity_percent:.1f} %",
-        f"Pore count:         {len(d)} (edge pores excluded)",
-        f"Pore density:       {summary.pores_per_um2:.1f} pores/um^2",
+        f"Pore count:         {len(d)} (pores cut by any edge excluded; same set as pores.csv)",
+        f"Pore density:       {summary.pores_per_um2:.1f} pores/um^2 "
+        f"({summary.framed_pores} pores: "
+        "cut by top/left edge included, bottom/right excluded)",
         rule,
         "Pore diameter (equivalent circle):",
         f"  mean +/- sd:      {d.mean():.1f} +/- {d.std():.1f} nm",

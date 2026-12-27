@@ -35,14 +35,15 @@ Exit code 0 means the numbers passed the trust check, 2 means they contradict ph
 
 - Pixels on the pore side of the threshold (Otsu unless `--threshold` is given) form the pores. Holes inside a pore are filled, and pixels that touch by a side or a corner belong to one pore.
 - A region smaller than `--min-pore-px` (10 by default) or larger than `--max-pore-px` is dropped before anything is computed.
-- Porosity is the share of the remaining pore pixels in the analysed region. It includes pores cut by the region edge; the other pore statistics leave those pores out.
+- Porosity is the share of the remaining pore pixels in the analysed region. It includes pores cut by the region edge. The pore density has its own rule, described below; the other pore statistics leave cut pores out.
 - The interpore distance is the median distance from a pore centre to its nearest neighbour.
 - psi6 uses the Delaunay neighbours of a pore, coordination the number of sides of its Voronoi cell.
 
 ## Known limits
 
 - Pores that touch are measured as one pore: the script does not split them.
-- Pore density divides the pores that lie fully inside the region by the whole region area, so it reads low, and more so on a small field of view.
+- The printed pore count and the pore density follow different rules, and the report names both. The count and `pores.csv` hold the pores that no edge cuts. The density uses the unbiased counting frame: pores cut by the top or left edge count, pores that reach the bottom or right edge do not. A cut pore whose visible part is smaller than `--min-pore-px` is missed, and a whole pore that ends exactly in the last row or column counts as cut, so on H by W pixels the density still reads low by about 1/H + 1/W.
+- Before version 1.1.0 the density divided the uncut pores by the whole region area and read low. An old density cannot be converted without the image.
 - Local psi6, global psi6 and the hexagonal percentage are averaged over the same pores: those whose Voronoi cell is closed. A pore near an uneven rim can have a closed cell and still a distant Delaunay neighbour, so the averages can stay slightly below 1 on a perfect lattice. The correlation length and `order_map.png` use every measured pore. Before version 1.1.0 psi6 was averaged over the rim as well, which made it read lower on ordered patterns; an old value has to be measured again.
 - g(r) is 1 for uncorrelated points, but it has no correction for the region edge. In a region H by W it reads low by the fraction 2r(H + W)/(πHW) - r²/(πHW). On a square region that is about 10 % at r equal to 8 % of the side, and it grows with r. Compare heights of g(r) only below that distance. A second bias has the opposite sign: pores cut by the edge are not among the centres, but their strip counts in the area, so at these short distances g(r) reads high: on random points with pores of 12 px by about 5 % in a region of 480 px and by 12 % in one of 200 px.
 - A peak of g(r) counts as a resolved shell when it exceeds 1 by three standard deviations of the pair count expected in its bin, and lies at least 0.4 interpore distances from a higher one. On a small image weak shells stay below that and are not counted, and random points still show a false shell now and then.
