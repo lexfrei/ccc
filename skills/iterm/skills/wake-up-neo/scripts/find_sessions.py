@@ -60,7 +60,7 @@ def read_tail(path):
     return entries
 
 
-def launch_cwd(path):
+def launch_cwd(path: Path) -> str | None:
     """The directory the session was started in: the first working directory its transcript records."""
     # line by line with no byte cap: a first prompt can be longer than any cap, and a cut line has no cwd
     with open(path, "rb") as handle:
@@ -74,7 +74,7 @@ def launch_cwd(path):
     return None
 
 
-def repo_root(cwd):
+def repo_root(cwd: str) -> str:
     if WORKTREE_MARK in cwd:
         return cwd.split(WORKTREE_MARK)[0]
     git = subprocess.run(
