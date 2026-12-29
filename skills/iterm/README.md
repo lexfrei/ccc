@@ -1,6 +1,6 @@
 # iterm
 
-Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown, `iterm-session` for launching new top-level sessions in named worktrees, and `session-watch` for noticing and answering sessions stuck on a prompt. It also ships hooks that refuse permission prompts in sessions marked as unattended and record that marker for a later restore.
+Manage independent Claude Code sessions in iTerm2. The plugin bundles `wake-up-neo` for restoring sessions after an unplanned shutdown, `iterm-session` for launching new top-level sessions in named worktrees, `session-watch` for noticing and answering sessions stuck on a prompt, and `phoenix` for restarting the current session in a fresh tab. It also ships hooks that refuse permission prompts in sessions marked as unattended and record that marker for a later restore.
 
 ## Installation
 
@@ -73,6 +73,23 @@ python3 skills/session-watch/scripts/test_tab.py
 
 The listing covers interactive and background sessions. Agent-team teammates in split panes are not in it. The session fields were verified on Claude Code 2.1.355.
 
+### phoenix
+
+Invoke with `/iterm:phoenix`, or ask the session to restart itself. It is for a session whose process has gone wrong or stale while the conversation is worth keeping: a lost messaging socket, an old Claude Code version still running after an update, plugins, settings or MCP servers that load only at startup. `scripts/rise.py` opens a tab directly to the right of the caller's, types a command into it, and closes the caller's tab. The command changes to `<root>`, sleeps for the delay, waits until the old process is gone, and only then runs `claude --resume <session id>`, so a tab that fails to close leaves the new one waiting instead of putting two processes on one transcript. `--delay` takes whole seconds and defaults to 5.
+
+- The session id and the process to wait for come from `CLAUDE_CODE_SESSION_ID` and `CLAUDE_PID`, which Claude Code 2.1.358 sets for the commands a session runs, and the tab from `ITERM_SESSION_ID`, which iTerm2 sets. The script refuses to act without any of them.
+- `ITERM_SESSION_ID` is inherited, so under tmux or screen it names the tab the server was started in. The script compares the terminal of the Claude process with the terminal of that tab and closes nothing when they differ.
+- `<root>` follows the `wake-up-neo` rule: the root of the repository the session was started in, or the launch directory itself outside any repository. If that directory no longer exists, the script refuses. On Claude Code 2.1.358 an interactive `claude --resume` from the root opened a session started in a subdirectory of the repository and one started with `--worktree` whose worktree had since been removed.
+- A session whose transcript exists in more than one project folder is refused. `claude --resume` can load a copy other than the newest, as described under `wake-up-neo`, and here the live session would already be closed.
+- A `CCC_UNATTENDED` marker in the session's environment is passed back through `--settings`, and a `CLAUDE_CONFIG_DIR` set for the session is set for the resumed one. No other launch flag is carried over, and the new tab starts from its own shell environment, so a variable exported by hand in the old tab is gone.
+- The whole tab is closed, so background commands and teammates in its split panes die with it and are not restored.
+- If the caller's tab is not found, is on another terminal, or iTerm2 creates no new tab, nothing is closed.
+
+```bash
+uv run --script skills/phoenix/scripts/rise.py --dry-run
+python3 skills/phoenix/scripts/test_rise.py
+```
+
 ## Unattended sessions
 
 The plugin installs a `PermissionRequest` hook, `scripts/unattended_deny.py`. It acts only in a session whose environment has `CCC_UNATTENDED` set to one of two values, and does nothing otherwise:
@@ -121,12 +138,13 @@ python3 scripts/test_unattended_mark.py
 
 ## Type checks and linting
 
-The hooks and the Python files of `session-watch` and `iterm-session` pass these commands, run from the plugin directory:
+The hooks and the Python files of `session-watch`, `iterm-session` and `phoenix` pass these commands, run from the plugin directory. `phoenix` imports from `find_sessions.py`, which is not strict yet, so imported modules are resolved but not reported on:
 
 ```bash
 uvx mypy --strict scripts/*.py
 uvx --with iterm2 mypy --strict skills/session-watch/scripts/*.py
 uvx --with iterm2 mypy --strict skills/iterm-session/scripts/*.py skills/iterm-session/tests/*.py
-uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts skills/session-watch skills/iterm-session
-uvx ruff format --isolated --line-length 100 --check scripts skills/session-watch skills/iterm-session
+MYPYPATH=skills/wake-up-neo/scripts:skills/session-watch/scripts uvx --with iterm2 mypy --strict --follow-imports=silent skills/phoenix/scripts/*.py
+uvx ruff check --isolated --line-length 100 --select E,F,W,I,B,UP,SIM,RUF,ANN scripts skills/session-watch skills/iterm-session skills/phoenix
+uvx ruff format --isolated --line-length 100 --check scripts skills/session-watch skills/iterm-session skills/phoenix
 ```
